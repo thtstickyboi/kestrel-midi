@@ -101,16 +101,16 @@
     /// Stopped early through [`Observer::cancelled`]. The file is closed and
     /// holds what was rendered.
 
-[16] src/session.rs:326
+[16] src/session.rs:327
     /// This is the last block: the file ran out or `Job::seconds` was reached.
     /// Not set for a cancelled render, whose last block is only known to be
     /// the last once the observer has seen it.
 
-[17] src/session.rs:330
+[17] src/session.rs:331
     /// Seconds of audio a resumed render had already rendered when this run
     /// began. They are not this run's work, so a speed is of the rest.
 
-[18] src/session.rs:335
+[18] src/session.rs:336
 /// The share of a per-track render's progress that is its notes read; the
 /// rest is its blocks rendered inside the tracks' notes. See
 /// [`Snapshot::progress`].
@@ -134,38 +134,38 @@
 /// spans alone slow. A recent-rate projection, and a fit of each file's own
 /// costs as the render went, both did worse.
 
-[19] src/session.rs:359
+[19] src/session.rs:360
 /// A per-track render as it stands, which [`Observer::tracks`] is handed
 /// about twenty times a second in place of [`Observer::block`]: its tracks
 /// render on many threads at once, so there is no one block to report.
 
-[20] src/session.rs:370
+[20] src/session.rs:371
     /// Blocks rendered over every track; those of them that were silent and
     /// written without the device; and what the whole render comes to, known
     /// before it starts because every track runs the file's length. The
     /// release tails past the end are not in it.
 
-[21] src/session.rs:377
+[21] src/session.rs:378
     /// Blocks rendered inside each track's notes -- from the block its first
     /// note lands in to the one its last note event does -- and what those
     /// come to over every track. Nearly all of the render's time goes on
     /// these: outside them a track is silent and never reaches the device.
     /// [`Snapshot::progress`] is these and the notes, not `blocks`.
 
-[22] src/session.rs:384
+[22] src/session.rs:385
     /// Note-ons the tracks hold in all, after `--min-velocity`: where `notes`
     /// ends. 0 for a render cut short by `--seconds`, which does not reach
     /// them all; its progress is then the spans alone.
 
-[23] src/session.rs:388
+[23] src/session.rs:389
     /// Seconds of audio each track renders: the file's length, or
     /// `--seconds`. What a merge writes, and what [`Snapshot::speed`] is of.
 
-[24] src/session.rs:400
+[24] src/session.rs:401
     /// The loudest track, before any limiter. Merged, the mix's own peak is
     /// only known once it is summed.
 
-[25] src/session.rs:403
+[25] src/session.rs:404
     /// Microseconds the longest batch of tracks took, from going up to the
     /// device to its blocks coming back, since the last report: the render
     /// log's "longest batch", which is how a batch climbing towards Windows'
@@ -173,27 +173,27 @@
     /// block. 0 on the CPU. Not in the API's progress lines: it restarts at
     /// every report, many times a line.
 
-[26] src/session.rs:425
+[26] src/session.rs:426
 /// A front end's view of a render. Every method has a default, so an observer
 /// implements only what it shows.
 
-[27] src/session.rs:430
+[27] src/session.rs:431
     /// Called after every block. Cheap counters only are in `Tick`; anything
     /// that walks the tracks or allocates should be rate-limited by the
     /// observer.
 
-[28] src/session.rs:436
+[28] src/session.rs:437
     /// A per-key merlin render is about to start. Its threads write `progress`
     /// as they go, which this thread cannot: it is inside the render's first
     /// block until the last key is done. Set the stop on it to stop the render
     /// anywhere, the pre-pass included.
 
-[29] src/session.rs:441
+[29] src/session.rs:442
     /// Polled during analytic preparation and once per block. True stops after
     /// the current preparation step, before any file is created, or after the
     /// block in hand, and the file is closed normally.
 
-[30] src/session.rs:447
+[30] src/session.rs:448
     /// With [`cancelled`](Observer::cancelled): the stop does not want its
     /// progress kept. A render that saves checkpoints writes none for this stop,
     /// takes away the one it wrote earlier, and takes away the audio it kept
@@ -201,59 +201,63 @@
     /// stems of a per-track render that were finished). Without it a stop saves
     /// where it was, so that `kestrel resume` can go on from there.
 
-[31] src/session.rs:476
+[31] src/session.rs:470
+    /// The most voices those alive after any block stood for: see
+    /// `BlockStats::effective_voices`. As `peak_voices` when nothing was coalesced.
+
+[32] src/session.rs:480
     /// Where a render that was stopped left its progress, the `.krsm` that
     /// `kestrel resume` takes; absent for a whole render, which lets its
     /// checkpoint go, and for one that saved none.
 
-[32] src/session.rs:481
+[33] src/session.rs:485
     /// A stop that was asked to keep none of its progress
     /// ([`Observer::discard_progress`]) and did not: no checkpoint was written
     /// and none is left, so there is nothing to resume.
 
-[33] src/session.rs:488
+[34] src/session.rs:492
 /// A render, described completely: what to read, what to write, and how.
 ///
 /// The command line builds one from its arguments and the guided renderer
 /// from its answers; a front end on the library builds it directly. `cfg` is
 /// the whole engine configuration.
 
-[34] src/session.rs:496
+[35] src/session.rs:500
     /// `midi` is one note-slice stream written by `kestrel slice`, not a MIDI
     /// file, and the render is a stem to be summed with its siblings. See
     /// `crate::slice`.
 
-[35] src/session.rs:502
+[36] src/session.rs:506
     /// Programs of bank 0 the last soundfont takes over, spelled the way
     /// `--sf-programs` spells them: `0,1` or `0-7`.
 
-[36] src/session.rs:509
+[37] src/session.rs:513
     /// The sample format of a WAV. Encoded containers take float and refuse
     /// anything else.
 
-[37] src/session.rs:512
+[38] src/session.rs:516
     /// Brickwall ceiling in dBFS, when one was chosen. `None` keeps `cfg`'s
     /// for WAV and FLAC, and uses -1 for the lossy containers.
 
-[38] src/session.rs:519
+[39] src/session.rs:523
     /// Render this one track alone rather than the whole file: its own notes
     /// and controllers, the setup tracks if they apply, timed by the whole
     /// file's tempo map, with every port folded onto port A.
 
-[39] src/session.rs:523
+[40] src/session.rs:527
     /// Render every track `stems.tracks` names, each alone and to a file of
     /// its own, in a folder named after the MIDI inside `out`, which is a
     /// directory here rather than a file -- or, with `stems.merge`, all of
     /// them summed into the file `out` names. See `crate::stems`.
 
-[40] src/session.rs:528
+[41] src/session.rs:532
     /// Checkpoints of a render of one file or one track: where, how often, and
     /// what to continue from; see `crate::single` and `crate::resume`. `None`
     /// writes none, which is what a caller that has not asked for them gets, and
     /// the audio then goes straight to `out`. A per-track render's are in
     /// `stems`, and this is ignored when that is set.
 
-[41] src/session.rs:545
+[42] src/session.rs:549
 /// Validate a render and resolve its output, without loading anything.
 ///
 /// Everything that can be settled without touching the soundfont is settled
@@ -261,43 +265,43 @@
 /// misconfigured encode should not cost that before it complains. The guided
 /// renderer calls this when the flags are typed, for the same reason.
 
-[42] src/session.rs:559
+[43] src/session.rs:563
     // Decided with the user 2026-09-22: too new to carry into per-track
     // rendering yet, and its preparation (minutes on a real piano) would have
     // to be shared across every track's render first.
 
-[43] src/session.rs:584
+[44] src/session.rs:588
     // Stems: a folder of files. Merged, one file, which `out` names as it
     // would for a normal render.
 
-[44] src/session.rs:588
+[45] src/session.rs:592
         // The header is enough to say whether the track exists, and it costs
         // nothing; whether it has notes waits for the scan.
 
-[45] src/session.rs:603
+[46] src/session.rs:607
         // What merlin does not carry, said before the soundfont loads. Each of
         // these is a feature of the per-voice path that has no counterpart in a
         // convolution pipeline yet.
 
-[46] src/session.rs:616
+[47] src/session.rs:634
     // A stems render's `out` is a directory; the stems' format says what each
     // file is, and every rule below applies to each file as it would to one.
 
-[47] src/session.rs:622
+[48] src/session.rs:640
     // Decided with the user 2026-09-22: 32-bit float WAV stems carry the raw
     // mix, limiter off, so they add back up to the whole; every other format
     // cannot hold |x| > 1 and keeps the limiter on each stem.
 
-[48] src/session.rs:639
+[49] src/session.rs:657
     // Note-slicing, settled here for the same reason the encoder checks below
     // are: none of it needs the soundfont, and a run that cannot produce a
     // summable stem should say so before paying nine seconds for a pool.
 
-[49] src/session.rs:643
+[50] src/session.rs:661
         // A slice is a partition of the note set already, with its tracks folded
         // away; there is no track in it to pick, and no setup track to share.
 
-[50] src/session.rs:648
+[51] src/session.rs:666
         // **The router has to be an error rather than a warning.**
         // `merlin_promote_after` counts notes per waveform and moves the Nth
         // one onto the convolution path; every note before it renders on the
@@ -314,16 +318,16 @@
         // appears only when the stems are summed and compared against a render
         // that, for the material slicing exists for, cannot be produced at all.
 
-[51] src/session.rs:712
+[52] src/session.rs:730
             // Not a warning. ffmpeg clamps on the way into every container
             // here, so an unlimited mix -- which routinely peaks far above
             // full scale -- would be silently destroyed rather than degraded.
 
-[52] src/session.rs:724
+[53] src/session.rs:742
             // `--format` describes the WAV sample format. The pipe is f32le
             // whatever it says, so honouring it silently would be a lie.
 
-[53] src/session.rs:733
+[54] src/session.rs:751
             // Headroom for codec overshoot. A lossy decoder does not preserve
             // peak level, so a mix limited to exactly 0 dBFS decodes *above*
             // full scale and clips in any player with an integer output stage.
@@ -331,13 +335,13 @@
             // 2,335 samples over, which is audible as high-frequency clicks.
             // See `ffmpeg::Preset::lossy`.
 
-[54] src/session.rs:779
+[55] src/session.rs:797
 /// A soundfont that drives no LFO should not pay for the machinery. This turns
 /// the shader constant off, so the whole evaluation compiles away rather than
 /// being branched over per voice per reduce tile; the same for the modulation
 /// envelope.
 
-[55] src/session.rs:792
+[56] src/session.rs:810
 /// Say what the soundfont holds once loaded: its sample pool is what goes to
 /// the GPU, so it is the size a render log is read for. `took` is how long
 /// the load took, or `None` for a bank the front end loaded before the render.
@@ -347,7 +351,7 @@
 /// was, and the only size in them was the `.sfz` text file's: "0.0 MiB", for
 /// a render that went on to run out of memory.
 
-[56] src/session.rs:807
+[57] src/session.rs:825
 /// Render `args` as `plan` settled it.
 ///
 /// `preloaded` is a bank the caller already built from `job.soundfonts` and
@@ -357,162 +361,172 @@
 /// its header, a breadcrumb about once a second from `observe::Logged`, and the
 /// summary or the error at the end.
 
-[57] src/session.rs:835
+[58] src/session.rs:856
 /// Merlin's limit on a file's size, here so a refusal costs nothing: every
 /// front end comes through [`run`], and the two that load a soundfont before it
 /// ask this first. A file that cannot be read is the render's to report. The
 /// limit on note-ons takes the pre-pass (`Prepass::scan_with`).
 
-[58] src/session.rs:843
+[59] src/session.rs:864
     // What the per-key render's key parser does not build is refused here, at
     // once, and not after a soundfont has loaded for ten seconds (the user,
     // 2026-11-02: merlin refuses 31-EDO and --min-velocity; Kestrel does them).
 
-[59] src/session.rs:858
+[60] src/session.rs:879
 /// `merlin_takes` for a file of `bytes` under `limit`, which a front end asks
 /// of the file it has just been shown, before it asks for anything else.
 
-[60] src/session.rs:874
-/// A file written for the 31-EDO template says so by a note key over 127, which no
-/// other file has (it is not MIDI, and BASSMIDI plays it as the wrong note), so the
-/// render plays it as the template without `--31edo` being given. Decided as the
-/// render opens the file, on the render's own copy of the configuration. Reads the
-/// start of each track, which is a fraction of a second whatever the file
-/// (`midi::uses_extended_keys`); a template file whose first such key comes later
-/// than that is the one `--31edo` is still for.
+[61] src/session.rs:895
+/// A file written for the 31-EDO template says so by a note key over 127 (not
+/// MIDI; BASSMIDI plays it as the wrong note) together with the scale/octave
+/// tuning messages that set its lanes apart, so the render plays it as the
+/// template without `--31edo` being given. A key over 127 alone is not enough:
+/// such a file is played with its keys cut to seven bits, as BASSMIDI plays it
+/// (`midi::ExtendedKeys::template`). Decided as the render opens the file, on
+/// the render's own copy of the configuration. Reads the start of each track,
+/// which is a fraction of a second whatever the file; a template file whose
+/// keys or messages come later than that is the one `--31edo` is still for.
 
-[61] src/session.rs:908
+[62] src/session.rs:947
     // Checkpoints, if they were asked for and this render can have them. What the
     // render is, worked out before anything is spent on it, so that a checkpoint
     // that does not fit is refused at once and in words.
 
-[62] src/session.rs:965
+[63] src/session.rs:1004
     // A slice stream is not a MIDI file, so there is no key range to read: the
     // 31-EDO template is not detected for it.
 
-[63] src/session.rs:970
+[64] src/session.rs:1009
     // The same cap each track of a --tracks render gets, so a stem is still
     // exactly its track rendered alone; see `tracks::candidates_each`.
 
-[64] src/session.rs:976
+[65] src/session.rs:1015
         // The checks that decide whether a slice can be rendered at all
         // happened in `plan`, before the pool build. What is left is the
         // source itself and the line describing it.
 
-[65] src/session.rs:1023
+[66] src/session.rs:1066
     // With checkpoints the audio is written under a name no finished file has,
     // and renamed when the render is whole; a resume goes on in it.
 
-[66] src/session.rs:1051
+[67] src/session.rs:1094
             // Key-major merlin's first step, run where merlin would be so it
             // sees exactly the settings merlin does. Nothing is rendered.
 
-[67] src/session.rs:1058
+[68] src/session.rs:1101
             // Key-major merlin: each key rendered over the whole song on the
             // device, into one master that is then handed out block by block.
             // Without the device flag it is the CPU reference, which only the
             // tests ask for: the oracle the device is nulled against.
 
-[68] src/session.rs:1067
+[69] src/session.rs:1110
             // The file is read by key-major's own pass; this driver only
             // hands its blocks out, and reports what that pass counted.
 
-[69] src/session.rs:1078
+[70] src/session.rs:1121
             // Loudly, because a quiet backend switch is how a missing feature
             // gets mistaken for a bug in something else.
 
-[70] src/session.rs:1098
+[71] src/session.rs:1141
             // No device total: merlin's buffers grow on demand, so a figure
             // taken here would describe the start of the render and nothing
             // after it.
 
-[71] src/session.rs:1105
+[72] src/session.rs:1148
     // Where the checkpoint was made, against where this runs: DX12 and Vulkan
     // write different bytes for the same render, and so may two cards, and the
     // voice limit is part of what was rendered.
 
-[72] src/session.rs:1181
+[73] src/session.rs:1225
     // Stopped, and the progress was not wanted: no checkpoint is written, and
     // what a resume would have used is taken away below.
 
-[73] src/session.rs:1185
+[74] src/session.rs:1229
         // With checkpoints, the render stops short of preparing the next block
         // when one is due or it is being stopped, which leaves it where it can be
         // saved whole; see `Driver::next_block_or_hold`. The stop is asked about
         // after this block is submitted and before the next is prepared, so it
         // is noticed about as soon as without checkpoints.
 
-[74] src/session.rs:1197
+[75] src/session.rs:1241
             // A per-key merlin render stopped in its first block, which is the
             // whole render: nothing of it is written.
 
-[75] src/session.rs:1259
+[76] src/session.rs:1307
                 // A stop that is not to be resumed needs no hold and no save: the
                 // block is written, and the render ends where it is.
 
-[76] src/session.rs:1268
+[77] src/session.rs:1316
                     // The audio first, so that what the checkpoint says is on the
                     // disk is.
 
-[77] src/session.rs:1285
+[78] src/session.rs:1333
                 // Stopping and not held: the stop came after the hold was asked
                 // about, so the next block is the one that is held.
 
-[78] src/session.rs:1293
+[79] src/session.rs:1341
     // A render that is whole takes its name and lets its checkpoint go; one that
     // was stopped keeps both, and an encoded one's cut-off file is no use to anyone
     // (the samples it was made from are what a resume feeds an encoder again).
 
-[79] src/session.rs:1303
+[80] src/session.rs:1351
                 // The checkpoint, whether this stop's or an earlier one's, and the
                 // samples kept for an encoder. `out` itself was never written.
 
-[80] src/session.rs:1347
-        // From the driver: admission happens before a voice is built, so the
-        // backend never sees a refused note-on to count.
+[81] src/session.rs:1388
+    // KeyMajor::stats reports whether the master has more audio to hand out.
+    // The flag is neither a voice count nor a measurement of the mix peak.
 
-[81] src/session.rs:1385
+[82] src/session.rs:1408
+            // From the driver: admission happens before a voice is built, so the
+            // backend never sees a refused note-on to count.
+
+[83] src/session.rs:1450
         // The render thread's phases add up to `us_total`. Preparing the next
         // block runs on a second thread alongside `spawn` and `render`, so it
         // is reported apart from them, and `wait` is how much of it was left
         // over once the backend was done -- the part that is on the critical
         // path.
 
-[82] src/session.rs:1462
+[84] src/session.rs:1528
 /// Everything a front end can show about a render in progress, at one moment.
 ///
 /// Counters are as of the last block the render thread reported. The clocks
 /// and the process memory are read when the snapshot is taken, so they keep
 /// moving while a long block is on the device.
 
-[83] src/session.rs:1478
+[85] src/session.rs:1544
     /// Of `audio_secs`, what a resumed render had already made when this run
     /// began, which `speed` leaves out. Zero for any other render, and not in the
     /// JSON.
 
-[84] src/session.rs:1483
+[86] src/session.rs:1549
     /// Track data read so far, and in the whole file. A streamed MIDI has no
     /// length in seconds until it has been read to the end, so progress is
     /// measured in these; see `MidiStream::bytes_read`.
 
-[85] src/session.rs:1507
+[87] src/session.rs:1559
+    /// The voices those stand for: more than `voices` when coalescing has made one
+    /// voice of several notes. See `BlockStats::effective_voices`.
+
+[88] src/session.rs:1577
     /// Device buffers this render allocated. Not the whole GPU's usage; that
     /// is `gpu_memory`.
 
-[86] src/session.rs:1510
+[89] src/session.rs:1580
     /// The whole adapter's memory, every process on it counted, once the first
     /// reading is in. Windows only for now; see `gpu::vram`.
 
-[87] src/session.rs:1513
+[90] src/session.rs:1583
     /// This process's resident memory now, and its highest since the monitor
     /// was created.
 
-[88] src/session.rs:1517
+[91] src/session.rs:1587
     /// A per-track render's tracks, once it is rendering. Its sums are also
     /// in the fields above: `audio_secs` over every track, `notes`, `stolen`
     /// and `dropped` summed, `peak_level` the loudest track.
 
-[89] src/session.rs:1528
+[92] src/session.rs:1598
     /// How far along, 0 to 1: the MIDI's track data read, once the file is
     /// open. For a per-track render, `PER_TRACK_NOTE_SHARE` of it is the
     /// notes read and the rest the blocks rendered inside the tracks' notes
@@ -526,28 +540,28 @@
     /// come fast and spans slowly at the start. See the constant for what was
     /// measured.
 
-[90] src/session.rs:1558
+[93] src/session.rs:1628
     /// Audio the render has made so far: `audio_secs`, or for a per-track
     /// render the file's length times its progress. The tracks' own audio,
     /// summed, is not it: thousands of tracks of a four-minute file are weeks of
     /// audio, nearly all of it silence, and "477x realtime" of that said
     /// nothing about when the file would be done.
 
-[91] src/session.rs:1570
+[94] src/session.rs:1640
     /// Seconds of audio per second of rendering, over the render so far: the
     /// figure the command line prints at the end as "x realtime". For a
     /// per-track render, of the file it is making.
 
-[92] src/session.rs:1577
+[95] src/session.rs:1647
     /// Seconds of rendering left, extrapolated from progress. `None` until
     /// there is enough to go on, and again once the events are all read,
     /// because the release tails after them are not in the byte count.
 
-[93] src/session.rs:1601
+[96] src/session.rs:1671
     /// The render ended normally or was cancelled. Always the last event of a
     /// render that did not fail.
 
-[94] src/session.rs:1612
+[97] src/session.rs:1682
 /// A render's live state, shared between the thread rendering it and any
 /// number of readers.
 ///
@@ -556,89 +570,89 @@
 /// happened meanwhile. So every reader sets its own update rate, and none of
 /// them can miss a phase change by looking too rarely.
 
-[95] src/session.rs:1634
+[98] src/session.rs:1704
     /// Started when the render reports its adapter, and stopped when the
     /// monitor is dropped.
 
-[96] src/session.rs:1653
+[99] src/session.rs:1723
         // A panic mid-update leaves plain counters behind, never a broken
         // invariant, so a poisoned lock is still worth reading.
 
-[97] src/session.rs:1677
+[100] src/session.rs:1747
                 // What the session says is the render from its first block, and
                 // that comes when the last key is done: the stage says what it
                 // is doing meanwhile.
 
-[98] src/session.rs:1704
+[101] src/session.rs:1774
     /// Every event from index `from` on, and the index to pass next time.
     /// Start at 0. Events are kept for the monitor's whole life, so any number
     /// of readers can follow them, each at its own pace.
 
-[99] src/session.rs:1713
+[102] src/session.rs:1783
     /// Ask the render to stop after the block it is on. A render that saves
     /// checkpoints saves one where it stops.
 
-[100] src/session.rs:1723
+[103] src/session.rs:1793
     /// [`cancel`](Monitor::cancel), and the progress is not wanted: see
     /// [`Observer::discard_progress`]. The order matters: a render that has seen the
     /// stop has seen what kind it is.
 
-[101] src/session.rs:1747
+[104] src/session.rs:1817
     /// Record how a render ended. [`run_monitored`] does this; a caller that
     /// drives [`run`] with [`observer`](Monitor::observer) itself has to, or
     /// its readers never see the end.
 
-[102] src/session.rs:1781
+[105] src/session.rs:1851
 /// How often the observer walks every track to count the bytes read. The
 /// other counters are copied every block; this one is a sum over what can be
 /// tens of thousands of tracks, so it is rate-limited.
 
-[103] src/session.rs:1797
+[106] src/session.rs:1867
         // A phase event marks a change. A front end that loads the soundfont
         // itself before `run` -- `api` does, to keep the bank for the next
         // render -- reports loading first, and `run` reporting it again would
         // restart the phase clock on a load that has already finished.
 
-[104] src/session.rs:1901
+[107] src/session.rs:1973
 /// [`run`], reporting into `monitor`, which is marked finished however the
 /// render ends -- a panic included. A panic becomes the error, so a reader of
 /// the monitor still gets its `Failed` event rather than a feed that stops.
 
-[105] src/session.rs:1942
+[108] src/session.rs:2014
     /// The bug this guards: `-o mix.mp3` wrote a RIFF/WAVE file named `.mp3`
     /// and reported success.
 
-[106] src/session.rs:1964
+[109] src/session.rs:2036
     /// A typo should name the thing it probably meant. These four are the ones
     /// that were asked about by hand, so they are the ones pinned.
 
-[107] src/session.rs:1983
+[110] src/session.rs:2055
     /// A real container Kestrel does not write is a considered request, not a
     /// slip, and telling it "did you mean .flac" would be nonsense.
 
-[108] src/session.rs:2004
+[111] src/session.rs:2076
         // One substitution, k for l -- not two, which is what this assertion
         // claimed until it was run.
 
-[109] src/session.rs:2007
+[112] src/session.rs:2079
         // A transposition costs two under plain Levenshtein; worth pinning,
         // because it is the case that decides the <= 2 threshold is right.
 
-[110] src/session.rs:2032
+[113] src/session.rs:2105
     /// A reader that looks rarely still sees every phase, in order; a reader
     /// that starts late gets the whole history; and the end of a render is
     /// always the last event.
 
-[111] src/session.rs:2091
+[114] src/session.rs:2164
     /// Progress, speed and the estimate say nothing until they mean
     /// something, and the estimate goes quiet again once only the release
     /// tails are left, because those are not in the byte count.
 
-[112] src/session.rs:2110
+[115] src/session.rs:2183
     /// A per-track render's progress is its notes read and its blocks inside
     /// the tracks' notes, not all their blocks, and its speed is of the file
     /// it makes, not the tracks' summed audio.
 
-[113] src/session.rs:2145
+[116] src/session.rs:2218
     /// The progress feed's wire format is this serialisation, so it is pinned:
     /// a `type` tag, snake_case names, and the payload flattened beside `t`.

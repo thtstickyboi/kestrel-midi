@@ -1087,6 +1087,9 @@ impl Bank {
 
     /// Fill `params` from `regions`. Call once after all regions exist.
     pub fn build_params(&mut self, cfg: &Config) {
+        if !cfg.font_filter {
+            self.drop_font_filters();
+        }
         // [102]
         let mut n = 0u32;
         for r in &mut self.regions {
@@ -1108,7 +1111,19 @@ impl Bank {
         self.build_admission_tables(cfg);
     }
 
-    /// Precompute what admission needs to rank a note-on without building it. \[104\]
+    /// `Config::font_filter` off: every region as if its file named no filter. \[104\]
+    fn drop_font_filters(&mut self) {
+        let open = Region::default();
+        for r in &mut self.regions {
+            r.filter_fc_cents = open.filter_fc_cents;
+            r.filter_q_cb = open.filter_q_cb;
+            r.filter_veltrack_cents = open.filter_veltrack_cents;
+            r.mod_env_to_filter = open.mod_env_to_filter;
+        }
+        self.uses_mod_env = self.regions.iter().any(|r| r.mod_env_to_pitch != 0.0);
+    }
+
+    /// Precompute what admission needs to rank a note-on without building it. \[105\]
     fn build_admission_tables(&mut self, cfg: &Config) {
         let n = self.regions.len();
         self.gain_table = vec![[0.0, 0.0]; n * 128];
@@ -1120,7 +1135,7 @@ impl Bank {
             .collect();
 
         for (ri, r) in self.regions.iter().enumerate() {
-            // [105]
+            // [106]
             let theta = (r.pan.clamp(-1.0, 1.0) + 1.0) * 0.5 * (PI as f32 * 0.5);
             let (pan_l, pan_r) = (theta.cos(), theta.sin());
             for v in 0..128u8 {
@@ -1130,7 +1145,7 @@ impl Bank {
                 self.gain_table[ri * 128 + v as usize] = [gain * pan_l, gain * pan_r];
             }
 
-            // [106]
+            // [107]
             let Some(s) = self.samples.get(r.sample as usize) else {
                 continue;
             };
@@ -1168,7 +1183,7 @@ impl Bank {
         self.key_ok[bit / 64] >> (bit % 64) & 1 != 0
     }
 
-    /// The layers `note_on` would produce, and each one's opening gain, without \[107\]
+    /// The layers `note_on` would produce, and each one's opening gain, without \[108\]
     pub fn preview_note_on(
         &self,
         preset: u32,
@@ -1185,7 +1200,7 @@ impl Bank {
         let lo = p.key_index[key as usize] as usize;
         let hi = p.key_index[key as usize + 1] as usize;
         let mut layers = 0usize;
-        // [108]
+        // [109]
         let draw = if self.uses_rand { rand_draw(seed) } else { 0.0 };
 
         for &ri in &p.key_regions[lo..hi] {
@@ -1213,7 +1228,38 @@ impl Bank {
         }
     }
 
-    /// Build one copy of the params table with a channel's sound controllers \[109\]
+    /// Whether a region's voices are at full level from their attack until they \[110\]
+    pub fn level_until_release(&self, region: u32, cfg: &Config, m: &ParamMod) -> bool {
+        let r = &self.regions[region as usize];
+        let sr = cfg.sample_rate as f32;
+        r.sustain >= 1.0
+            && m.attack.apply(r.attack) * sr + 2.0 < cfg.env_step_frames() as f32
+            && r.mod_env_to_pitch == 0.0
+            && r.mod_env_to_filter == 0.0
+            && !matches!(r.loop_mode, LoopMode::UntilRelease)
+            // A release inside one step of the grid is a straight line.
+            && (!cfg.note_grid || m.release.apply(r.release) * sr > cfg.env_step_frames() as f32)
+    }
+
+    /// Whether two velocities of a region that both play it differ in nothing but \[111\]
+    pub fn velocity_is_gain(&self, region: u32) -> bool {
+        self.regions[region as usize].filter_veltrack_cents == 0.0
+    }
+
+    /// Frames from a region's release to where its voice is certainly gone, with \[112\]
+    pub fn tail_frames(&self, region: u32, cfg: &Config) -> u64 {
+        // A release is quoted to -100 dB; the voice ends at `env_floor`.
+        let to_floor = (-20.0 * cfg.env_floor.max(1.0e-20).log10() / 100.0).max(1.0);
+        let release = self.regions[region as usize].release.max(0.0) * cfg.sample_rate as f32 * to_floor;
+        release.ceil() as u64 + 2 * cfg.env_step_frames() as u64
+    }
+
+    /// The longest tail of any region among those no longer than `most` frames, or \[113\]
+    pub fn longest_tail(&self, cfg: &Config, most: u64) -> u64 {
+        (0..self.regions.len() as u32).map(|r| self.tail_frames(r, cfg)).filter(|&t| t <= most).max().unwrap_or(0)
+    }
+
+    /// Build one copy of the params table with a channel's sound controllers \[114\]
     pub fn build_variant(&self, cfg: &Config, m: &ParamMod) -> Vec<RegionParams> {
         let sr = cfg.sample_rate as f32;
         let mut params = Vec::with_capacity(self.params.len());
@@ -1233,9 +1279,9 @@ impl Bank {
         params
     }
 
-    /// The modulation-envelope table for one controller state, laid out to the \[110\]
+    /// The modulation-envelope table for one controller state, laid out to the \[115\]
     pub fn build_menv_variant(&self, cfg: &Config, m: &ParamMod) -> Vec<ModEnvParams> {
-        // [111]
+        // [116]
         if self.mod_env_regions() == 0 {
             return vec![ModEnvParams::default()];
         }
@@ -1257,7 +1303,7 @@ impl Bank {
         out
     }
 
-    /// Build the pitch-factor table, sized to this bank's own largest \[112\]
+    /// Build the pitch-factor table, sized to this bank's own largest \[117\]
     fn build_menv_factors(&mut self) {
         let max_cents = self
             .regions
@@ -1333,7 +1379,7 @@ fn make_params(r: &Region, key: u8, vel: u8, sr: f32, cfg: &Config, m: &ParamMod
     let hold = r.hold * (2.0f32).powf(r.keynum_to_hold as f32 * key_delta / 1200.0);
     let decay = r.decay * (2.0f32).powf(r.keynum_to_decay as f32 * key_delta / 1200.0);
 
-    // [113]
+    // [118]
     let floor = |t: f32, base: f32| t.max(CC_MIN_FADE_SECS.min(base));
 
     let attack_frames = (m.attack.apply(r.attack) * sr).max(0.0);
@@ -1347,7 +1393,7 @@ fn make_params(r: &Region, key: u8, vel: u8, sr: f32, cfg: &Config, m: &ParamMod
     let sustain = r.sustain.clamp(0.0, 1.0);
     let floor = cfg.env_floor;
 
-    // [114]
+    // [119]
     let (decay_coef, release_coef) = match cfg.decay_curve {
         EnvelopeCurve::Exponential => (
             (10.0f32).powf(-100.0 / (20.0 * decay_frames)),
@@ -1365,12 +1411,12 @@ fn make_params(r: &Region, key: u8, vel: u8, sr: f32, cfg: &Config, m: &ParamMod
         ),
     };
 
-    // [115]
+    // [120]
     let fc_cents = r.filter_fc_cents + r.filter_veltrack_cents * (vel as f32 / 127.0)
         + m.cutoff_cents;
     let fc = cents_to_hz(fc_cents);
     let nyq_guard = sr * 0.49;
-    // [116]
+    // [121]
     let fc_lo_cents = fc_cents.min(fc_cents + r.mod_env_to_filter);
     let fc_lo = cents_to_hz(fc_lo_cents);
     let use_filter =
@@ -1382,7 +1428,7 @@ fn make_params(r: &Region, key: u8, vel: u8, sr: f32, cfg: &Config, m: &ParamMod
         (1.0, 0.0, 0.0, 0.0)
     };
 
-    // [117]
+    // [122]
     let inc = |hz: f32| -> u32 {
         let turns = (hz.max(0.0) / sr) as f64;
         (turns * 4_294_967_296.0) as u32
@@ -1428,9 +1474,9 @@ fn make_params(r: &Region, key: u8, vel: u8, sr: f32, cfg: &Config, m: &ParamMod
     }
 }
 
-/// The modulation-envelope entry matching one `make_params` entry. \[118\]
+/// The modulation-envelope entry matching one `make_params` entry. \[123\]
 fn make_menv(r: &Region, _key: u8, vel: u8, sr: f32, m: &ParamMod) -> ModEnvParams {
-    // [119]
+    // [124]
     let rate = |secs: f32| -> f32 {
         let frames = secs.max(0.0) * sr;
         if frames < 1.0 {
@@ -1440,18 +1486,18 @@ fn make_menv(r: &Region, _key: u8, vel: u8, sr: f32, m: &ParamMod) -> ModEnvPara
         }
     };
 
-    // [120]
+    // [125]
     let fc_cents = r.filter_fc_cents + r.filter_veltrack_cents * (vel as f32 / 127.0)
         + m.cutoff_cents;
 
-    // [121]
+    // [126]
     const Q_DEFAULT: f32 = std::f32::consts::FRAC_1_SQRT_2;
     let q_db = (r.filter_q_cb + m.q_cb) / 10.0 - 3.01;
     let q = (10.0f32).powf(q_db / 20.0).max(0.001);
 
     ModEnvParams {
         delay_frames: (r.mod_env_delay.max(0.0) * sr) as u32,
-        // [122]
+        // [127]
         attack_frames: {
             let f = r.mod_env_attack.max(0.0) * sr;
             if f < 1.0 {
@@ -1473,7 +1519,7 @@ fn make_menv(r: &Region, _key: u8, vel: u8, sr: f32, m: &ParamMod) -> ModEnvPara
     }
 }
 
-/// RBJ low-pass, normalised so resonance does not raise the passband level. \[123\]
+/// RBJ low-pass, normalised so resonance does not raise the passband level. \[128\]
 pub fn biquad_lowpass(fc: f32, q_cb: f32, sr: f32) -> (f32, f32, f32, f32) {
     const Q_DEFAULT: f32 = std::f32::consts::FRAC_1_SQRT_2;
     let q_db = q_cb / 10.0 - 3.01;
@@ -1521,7 +1567,7 @@ mod tests {
         }
         // Full velocity is unattenuated whatever the tracking.
         assert!(velocity_atten_cb(127, 50.0) < 0.01);
-        // [124]
+        // [129]
         assert!(velocity_atten_cb(127, -100.0) >= 960.0);
         assert!(velocity_atten_cb(1, -100.0) < 0.01);
     }
@@ -1532,7 +1578,7 @@ mod tests {
         // H(1) = (b0 + b1 + b2) / (1 + a1 + a2), with b2 == b0.
         let h = (2.0 * b0 + b1) / (1.0 + a1 + a2);
         assert!((h - 1.0).abs() < 0.02, "dc gain was {h}");
-        // [125]
+        // [130]
         let (b0, b1, a1, a2) = biquad_lowpass(1000.0, 120.0, 48000.0);
         let h_res = (2.0 * b0 + b1) / (1.0 + a1 + a2);
         assert!(h_res < h, "resonant filter raised dc gain to {h_res}");

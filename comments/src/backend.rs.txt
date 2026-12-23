@@ -14,7 +14,13 @@
 //! back mixed blocks. That is what lets the CPU reference and the GPU path be
 //! swapped under the same test.
 
-[2] src/backend.rs:27
+[2] src/backend.rs:18
+    /// The voices those stand for: `active_voices` with each counted once for
+    /// every note-on coalesced into it that has not been let go
+    /// (`Config::coalesce`). 0 from a backend that does not count them. Only ever
+    /// reported; nothing the render decides reads it.
+
+[3] src/backend.rs:32
     /// Publish this block's note-offs: `meta` is the interleaved per-slot
     /// `[base, run]` table and `runs` the interleaved `[cumulative count,
     /// frame]` runs behind it. See `GateTable::off_runs` for why the frames
@@ -25,7 +31,7 @@
     /// `voice::BASE_CHANNELS` -- and a backend takes its length as the slot
     /// count for the block rather than assuming one.
 
-[3] src/backend.rs:38
+[4] src/backend.rs:43
     /// Publish this block's per-channel controller state. `rows` is
     /// `(tiles + 1) * channels * CHAN_FIELDS` words, tile-major: an 8.24 bend
     /// factor and two f32 gains per channel. The two flags are false when that
@@ -33,7 +39,7 @@
     /// work rather than multiply by one. `channels` grows with the ports a file
     /// uses, in step with the gate table, and is read off the length.
 
-[4] src/backend.rs:47
+[5] src/backend.rs:52
     /// Install one copy of the region params table. Variant 0 is the
     /// untouched one installed at construction; later ones are built when a
     /// channel's CC71-CC75 reach a combination not seen before.
@@ -46,18 +52,18 @@
     /// file rebuilt 6,844 of them, and merlin's copies were 2.31 s of a 17.6 s
     /// render on the render thread (2026-09-19).
 
-[5] src/backend.rs:65
+[6] src/backend.rs:70
     /// Whether a voice may be gliding at any point of the next block, so that
     /// a backend with a separate glide path can leave it out of every block
     /// where nothing glides. See `porta`. A voice that is not gliding renders
     /// identically either way, so a backend that decides per voice from the
     /// voice's own state can ignore this.
 
-[6] src/backend.rs:74
+[7] src/backend.rs:79
     /// Add voices to the pool. May steal or drop according to the configured
     /// rule if the pool is full.
 
-[7] src/backend.rs:78
+[8] src/backend.rs:83
     /// Whether this backend can take a block's commands in parts:
     /// [`Backend::spawn_part`] as often as the driver likes and then
     /// [`Backend::spawn_end`], in place of one `spawn`, with the same result.
@@ -68,11 +74,11 @@
     /// RAM before the backend had seen one. With this the driver builds and
     /// hands over a chunk at a time. See `Config::spawn_chunk`.
 
-[8] src/backend.rs:91
+[9] src/backend.rs:96
     /// One part of a block's commands, in the order `spawn` would have had
     /// them. Only called when [`Backend::spawn_parts`] says so.
 
-[9] src/backend.rs:102
+[10] src/backend.rs:107
     /// Start rendering one block. Returns once the work is queued; the audio
     /// is not available until `finish`.
     ///
@@ -82,12 +88,12 @@
     /// work, and `render` -- which is still here, and is still what the tests
     /// call -- gives that idle away by construction.
 
-[10] src/backend.rs:112
+[11] src/backend.rs:117
     /// Wait for the block started by `submit` and write it into `out`,
     /// interleaved stereo, `block_frames * 2` samples. Advances every voice
     /// and compacts the pool.
 
-[11] src/backend.rs:117
+[12] src/backend.rs:122
     /// Step over one block without rendering it, in place of `set_gates`
     /// through `finish`. Called only for a block with no voice alive at its
     /// start and nothing spawned into it, which renders exact zeros; the
@@ -101,7 +107,7 @@
     /// relative to where it was born; it is advanced so that the claim above
     /// holds without that argument.)
 
-[12] src/backend.rs:131
+[13] src/backend.rs:136
     /// Write what the backend carries from one block to the next -- the live
     /// voices, and the counters beside them -- so that a render can be stopped
     /// and gone on with. Only between blocks, with none submitted.
@@ -112,18 +118,18 @@
     /// are not here either: the driver builds them again
     /// (`Driver::reinstall_variants`), from the controller values it kept.
 
-[13] src/backend.rs:144
+[14] src/backend.rs:149
     /// The other half: take back what `save_state` wrote, from a backend that
     /// has rendered nothing yet. Reads exactly what was written.
 
-[14] src/backend.rs:150
+[15] src/backend.rs:155
     /// Render one block, start to finish.
     ///
     /// The unpipelined form, kept because most callers want exactly this and
     /// because a test that renders one block should not have to know the
     /// backend has a pipeline.
 
-[15] src/backend.rs:164
+[16] src/backend.rs:169
     /// Whether this backend has a fixed voice pool that admission must respect.
     ///
     /// `true` for the per-voice backends, whose pool is `max_voices` and which
@@ -136,7 +142,7 @@
     /// notes it was perfectly able to render. Merlin lost 5.5 M of one file's
     /// 44.75 M note-ons that way before this existed.
 
-[16] src/backend.rs:179
+[17] src/backend.rs:184
     /// Frames of leading output the driver must run and throw away.
     ///
     /// Zero for a backend that answers `render` with the block it was just
@@ -150,7 +156,7 @@
     /// Not doing so is not a latency: it is the whole render arriving late,
     /// with that much of the opening replaced by silence.
 
-[17] src/backend.rs:195
+[18] src/backend.rs:200
     /// A backend that rendered the whole song before the driver began, and
     /// only needs its blocks handed out through the output stage: `(blocks
     /// the event stream covers, blocks its audio covers)`. The driver then
@@ -159,15 +165,15 @@
     /// the audio lasts, under the same tail cap. `None`, the default, for a
     /// backend that renders as the events arrive.
 
-[18] src/backend.rs:206
+[19] src/backend.rs:211
     /// For such a backend, what the driver that did read the events counted,
     /// once it has read them all, for this driver's summary
     /// (`Driver::adopt_event_counts`).
 
-[19] src/backend.rs:213
+[20] src/backend.rs:218
     /// Per-pass timings from the last block, for `--profile`. Empty when the
     /// backend has nothing to report.
 
-[20] src/backend.rs:219
+[21] src/backend.rs:224
     /// Lose the device on purpose, for testing what a render does when the
     /// driver resets under it. See `session::crash_test`.

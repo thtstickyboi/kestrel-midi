@@ -4,6 +4,7 @@
 
 //! **FalconEye**: Kestrel's error catching and logging, kept apart from the \[1\]
 
+mod merlin_log;
 pub(crate) mod observe;
 pub(crate) mod posix;
 pub mod redact;

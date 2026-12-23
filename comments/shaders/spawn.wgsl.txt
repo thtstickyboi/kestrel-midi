@@ -26,7 +26,7 @@
             // meaningful for the block the voice is born in, and this word is
             // already cleared at the end of that block.
 
-[4] shaders/spawn.wgsl:93
+[4] shaders/spawn.wgsl:98
             // Its LFOs and modulation envelope start at the note, not at the
             // top of the block: the age is stored at minus the start frame, so
             // it reaches zero on the frame the voice sounds. Stored as zero it
@@ -40,6 +40,6 @@
             // last slot, which could cancel a stolen voice's fade. Found
             // 2026-09-23, when a batch lane's pool has another lane's after it.
 
-[5] shaders/spawn.wgsl:117
+[5] shaders/spawn.wgsl:122
 // Advance the live count once the appends are done. One invocation, so there
 // is nothing to race.

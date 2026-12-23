@@ -45,6 +45,9 @@ pub fn refused(tokens: &[String]) -> Option<String> {
             "--checkpoint-every" | "--no-resume" => "a Merlin render cannot be resumed, so it saves no progress",
             "--31edo" => "Merlin does not render 31-EDO files yet; Kestrel does",
             "--min-velocity" => "Merlin does not skip quiet notes yet",
+            "--rts" | "--rts-hitch" | "--rts-hz" | "--rts-seed" | "--rts-tol" => {
+                "Merlin does not simulate realtime playback; Kestrel does"
+            }
             "--merlin-time-major" => "the older Merlin is not this one",
             _ => continue,
         };
@@ -57,7 +60,7 @@ pub fn refused(tokens: &[String]) -> Option<String> {
 pub fn midi_refusal(info: &MidiInfo, limit: u64) -> Option<String> {
     if info.extended_keys {
         return Some(format!(
-            "{} is written for the 31-EDO template (note keys over 127), which Merlin does not render yet. Kestrel does.",
+            "{} is written for the 31-EDO template (note keys over 127 and scale/octave tuning), which Merlin does not render yet. Kestrel does.",
             file_name(&info.path)
         ));
     }
@@ -93,11 +96,11 @@ fn disk_lines(size: u64, need: u64, floor: u64, temp: &Path, temp_free: Option<u
 /// What step 5 says of where the key store will go, once the folder is chosen: \[5\]
 fn site_line(site: Site, need: u64, folder: &Path) -> Option<style::Line> {
     match site {
-        Site::Temp => None,
-        Site::Output => Some(vec![
-            c("The key store goes in ", DIM),
+        Site::Output => None,
+        Site::Temp => Some(vec![
+            c("The key store goes in the temporary folder: ", DIM),
             s(folder.display().to_string()),
-            c(format!(": the temporary folder has not the {} it wants.", style::bytes(need)), DIM),
+            c(format!(" has not the {} it wants.", style::bytes(need)), DIM),
         ]),
         Site::Neither => Some(vec![
             b("WARN ", WARN),
@@ -393,12 +396,14 @@ mod tests {
             "--no-resume",
             "--31edo",
             "--min-velocity 20",
+            "--rts",
+            "--rts-hz=90",
             "--limiter off --max-voices 5",
         ] {
             let why = refused(&words(bad)).unwrap_or_else(|| panic!("{bad} was not refused"));
             assert!(why.starts_with("--") && why.contains(": "), "{why}");
         }
-        for fine in ["", "--limiter balanced", "--volume 90", "--dc-blocker", "--format float32 --limiter off"] {
+        for fine in ["", "--limiter balanced", "--volume 90", "--profile", "--format float32 --limiter off"] {
             assert_eq!(refused(&words(fine)), None, "{fine}");
         }
         // The flag that names what is refused, not a value that looks like one.
@@ -450,13 +455,13 @@ mod tests {
         assert!(text(None).contains("not known") && !text(None).contains("Not enough"), "a folder that cannot say is taken at its word");
     }
 
-    /// Step 5 says nothing when the store is in the temporary folder, where it \[12\]
+    /// Step 5 says nothing when the store is beside the render, where it goes \[12\]
     #[test]
     fn step_five_says_where_the_store_goes_only_when_it_is_not_the_usual_place() {
         let folder = Path::new("D:/renders");
-        assert!(site_line(Site::Temp, 5, folder).is_none());
-        let out = style::plain(&site_line(Site::Output, 5_000_000_000, folder).unwrap());
-        assert!(out.contains("D:/renders") && out.contains("goes in"), "{out}");
+        assert!(site_line(Site::Output, 5, folder).is_none());
+        let temp = style::plain(&site_line(Site::Temp, 5_000_000_000, folder).unwrap());
+        assert!(temp.contains("D:/renders") && temp.contains("temporary folder"), "{temp}");
         let none = style::plain(&site_line(Site::Neither, 5_000_000_000, folder).unwrap());
         assert!(none.starts_with("WARN") && none.contains("slow") || none.contains("much slower"), "{none}");
     }

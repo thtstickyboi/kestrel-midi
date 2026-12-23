@@ -66,34 +66,35 @@
 [9] src/single.rs:166
     /// Write the checkpoint of the render as it stands: the driver, the
     /// backend, and where the audio is. The driver must be at a boundary.
-    /// Returns the size of the file.
+    /// `peaks` are the most voices alive after any block, and the most they stood
+    /// for. Returns the size of the file.
 
-[10] src/single.rs:216
+[10] src/single.rs:217
     /// Save, and say so; a checkpoint that could not be written is a warning and
     /// the render goes on, since the render is what the user asked for.
 
-[11] src/single.rs:314
+[11] src/single.rs:315
 /// Where a render's blocks go, and what a checkpoint needs of it: the `Sink`
 /// the render has always written to, and for an encoded format the samples kept
 /// beside it.
 
-[12] src/single.rs:325
+[12] src/single.rs:326
     /// The render as it has always been written: straight to its file, with
     /// nothing kept for a checkpoint.
 
-[13] src/single.rs:336
+[13] src/single.rs:337
     /// Start writing `partial`, the name the audio has until the render is
     /// whole.
 
-[14] src/single.rs:372
+[14] src/single.rs:373
                 // The encoder is fed the whole of what was rendered, from the
                 // start, as it was before: a stream is the one thing an encoder
                 // can be given to make the same file.
 
-[15] src/single.rs:413
+[15] src/single.rs:414
     /// Everything written so far is on the disk, and this says how much and what
     /// it ends with: the audio half of a checkpoint.
 
-[16] src/single.rs:436
+[16] src/single.rs:437
     /// Close the file. For an encoded stream that is the encoder finishing,
     /// which is the wait for ffmpeg.

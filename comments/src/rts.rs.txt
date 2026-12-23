@@ -1,0 +1,65 @@
+# Comments extracted from src/rts.rs
+#
+# Numbers are positions in the shipped file, counted from the top.
+# They are regenerated for every release and are NOT stable across
+# versions -- these files ship beside the code they belong to, so
+# they always match it. The development tree keeps every comment
+# inline; its history is the place to compare versions.
+
+[1] src/rts.rs:5
+//! Real time playback simulation, `Config::rts`: an offline render whose events
+//! arrive when a realtime player would have delivered them.
+//!
+//! A player that draws its notes looks at the MIDI once a video frame and sends
+//! everything that has come due, so an event is heard at the first frame
+//! boundary at or after its own time: late by anything up to a frame, never
+//! early. Events of one frame land on one instant, in the order the file has
+//! them. A note that starts and ends inside one frame has no length left, which is
+//! most of the notes of a black MIDI; `Config::instant_notes` is how it is heard.
+//!
+//! OmniConverter has the same option, and its two settings (FPS and instability)
+//! are the rate and the tolerance here. It differs in how: it rounds each event to
+//! the *nearest* multiple of a frame time drawn for that event alone, so events
+//! can be early, and two runs differ. Here there is one sequence of boundaries
+//! for the whole render, and [`Player::deliver`] is the only thing that uses it.
+//!
+//! **Every boundary is a function of its index and the settings, and of nothing
+//! else** -- not of the boundary before it, nor of which events the file has. The
+//! same goes for a hitch, `--rts-hitch`: a stall that swallows the boundaries it
+//! covers, so that what came due in it arrives at once. So there is no state for a checkpoint to carry, two runs are the
+//! same bytes, a track rendered alone is delivered as it is in the whole file,
+//! and the readers that each run a clock of their own (the drain, the coalescing
+//! look-ahead, a stem's) cannot disagree.
+//!
+//! Boundary `i` is `i` frame times in, moved by an offset that is bounded, so
+//! the frame rate asked for is the average exactly and never drifts. The offset
+//! is two parts, of which each may change the length of a frame by half of what
+//! the tolerance allows: one drawn a frame at a time, and one that slides between
+//! draws [`WOBBLE`] frames apart, which is the player running fast or slow for a
+//! moment.
+
+[2] src/rts.rs:53
+    /// The total a frame's length may vary by, in percent of the average length:
+    /// 50 is from 25% short to 25% long.
+
+[3] src/rts.rs:111
+            // Half of that each. Two draws are at most 2 apart, which moves a
+            // frame's length over one frame here, and over `WOBBLE` of them here.
+
+[4] src/rts.rs:151
+    /// The audio frame an event due at `frame` is delivered on: the first
+    /// boundary at or after it that no hitch covers. The start of the song is a
+    /// boundary. Never earlier than `frame`, and never earlier than a frame
+    /// before it is given.
+
+[5] src/rts.rs:159
+        // No boundary before this one can be as late as `frame`: the offset is
+        // under `fast + slow`, and one more for the rounding up.
+
+[6] src/rts.rs:193
+    /// A frame's length varies by the tolerance in all and by no more, and the
+    /// average is the rate asked for, however far into the song.
+
+[7] src/rts.rs:218
+    /// Against the definition: the first boundary at or after the event, of those
+    /// no hitch covers, found by walking them all.

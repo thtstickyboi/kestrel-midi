@@ -779,19 +779,25 @@
         // A region's params block is a (velocity, key) grid, either dimension
         // collapsed to one entry when nothing varies along it.
 
-[102] src/bank.rs:1560
+[102] src/bank.rs:1563
         // Lay out the table first: where each region's block starts, and how
         // far it runs along key and velocity. Every variant repeats this exact
         // layout, which is what lets a voice's stored index stay valid no
         // matter which copy its channel is reading.
 
-[103] src/bank.rs:1567
+[103] src/bank.rs:1570
             // Only regions that actually track velocity are expanded along it,
             // and only across their own velocity range. A library that already
             // splits by velocity, as sampled pianos do, gets one entry per
             // region.
 
-[104] src/bank.rs:1587
+[104] src/bank.rs:1590
+    /// `Config::font_filter` off: every region as if its file named no filter.
+    /// Done to the regions rather than where the coefficients are made, so that
+    /// everything that reads a region's filter agrees, merlin's own reading of
+    /// it included, and the controllers move what a region without one has.
+
+[105] src/bank.rs:1605
     /// Precompute what admission needs to rank a note-on without building it.
     ///
     /// The whole point of culling is that a block may contain a hundred times
@@ -801,17 +807,17 @@
     /// `note_on` would -- which is what lets admission move earlier without
     /// changing which notes are admitted.
 
-[105] src/bank.rs:1606
+[106] src/bank.rs:1624
             // Gain: the same arithmetic as `build_voice`, in the same order, so
             // the f32 results are bit-identical rather than merely close.
 
-[106] src/bank.rs:1617
+[107] src/bank.rs:1635
             // Existence: `build_voice` gives up on a missing or empty sample and
             // on a pitch ratio that is not finite and positive. The sample is
             // fixed per region and the ratio depends on the key but never on
             // the velocity, so one bit per (region, key) covers every case.
 
-[107] src/bank.rs:1658
+[108] src/bank.rs:1676
     /// The layers `note_on` would produce, and each one's opening gain, without
     /// building any of them.
     ///
@@ -820,30 +826,49 @@
     /// corresponds to the `i`-th voice, which is what lets note ids be handed
     /// out here and honoured later.
 
-[108] src/bank.rs:1681
+[109] src/bank.rs:1699
         // One draw per note-on, shared by every region tested for it. Drawing
         // per region would make the slices independent coin flips instead of a
         // partition, so a note could take two alternatives or none.
 
-[109] src/bank.rs:1711
+[110] src/bank.rs:1729
+    /// Whether a region's voices are at full level from their attack until they
+    /// are let go, under a channel's sound controllers: an attack shorter than a
+    /// step of the envelope grid, which times it, a full sustain, and nothing else that starts at the release. Then
+    /// note-ons struck as one may end apart in one voice; see
+    /// `voice::release_copies`.
+
+[111] src/bank.rs:1746
+    /// Whether two velocities of a region that both play it differ in nothing but
+    /// gain: the filter does not follow the velocity.
+
+[112] src/bank.rs:1752
+    /// Frames from a region's release to where its voice is certainly gone, with
+    /// CC72 at rest.
+
+[113] src/bank.rs:1761
+    /// The longest tail of any region among those no longer than `most` frames, or
+    /// 0 if none is.
+
+[114] src/bank.rs:1767
     /// Build one copy of the params table with a channel's sound controllers
     /// applied. Identical in layout to variant zero, so the channel only has
     /// to supply which copy to read. See `ParamMod`.
     ///
     /// Call only after `build_params` has assigned the region offsets.
 
-[110] src/bank.rs:1735
+[115] src/bank.rs:1791
     /// The modulation-envelope table for one controller state, laid out to the
     /// same index as `build_variant`.
     ///
     /// A single default entry when the bank uses no modulation envelope, so the
     /// device binding is still valid and nothing reads it.
 
-[111] src/bank.rs:1741
+[116] src/bank.rs:1797
         // Tested against the regions rather than `uses_mod_env`, because
         // `build_params` runs before `finish` sets that flag.
 
-[112] src/bank.rs:1764
+[117] src/bank.rs:1820
     /// Build the pitch-factor table, sized to this bank's own largest
     /// `modEnvToPitch`.
     ///
@@ -851,23 +876,23 @@
     /// the fixed-point format allows; what matters downstream is only that both
     /// backends read the same entry.
 
-[113] src/bank.rs:1845
+[118] src/bank.rs:1901
     // A controller may not fade faster than `CC_MIN_FADE_SECS`, but it may
     // never lengthen a region that already asked for less than that either --
     // so the floor is the smaller of the two. Attack has no such floor:
     // BASSMIDI takes a scaled-down attack all the way to instant.
 
-[114] src/bank.rs:1862
+[119] src/bank.rs:1918
     // Both curves are defined by the SF2 convention that the quoted time is
     // how long a full-scale envelope takes to fall to -100 dB.
 
-[115] src/bank.rs:1881
+[120] src/bank.rs:1937
     // Velocity opens the cutoff linearly in the normalised velocity, which is
     // the SFZ 1.0 reading of `fil_veltrack`. Implementations differ here --
     // some square the velocity first -- and the difference is audible, so it
     // is worth saying which one this is.
 
-[116] src/bank.rs:1889
+[121] src/bank.rs:1945
     // 13500 cents is the SF2 default and means "this preset did not ask for a
     // filter". Running a biquad there would colour every voice for nothing and
     // cost a multiply-add per voice per frame on the device. A veltracked
@@ -879,38 +904,38 @@
     // and one that opens it must not switch it off: the test is over the whole
     // range the envelope can reach, not over its resting point.
 
-[117] src/bank.rs:1910
+[122] src/bank.rs:1966
     // LFOs. The phase increment is a u32 fraction of a turn per frame, so a
     // rate of `hz` is `hz / sample_rate` of a turn each frame.
 
-[118] src/bank.rs:1957
+[123] src/bank.rs:2013
 /// The modulation-envelope entry matching one `make_params` entry.
 ///
 /// Deliberately a separate function reading the same inputs rather than a
 /// second return value, because the two tables are allocated separately: this
 /// one is not built at all unless the bank uses the feature.
 
-[119] src/bank.rs:1963
+[124] src/bank.rs:2019
     // The rate of a segment is one full scale divided by its length, so a
     // decay to a sustain of 0.5 takes half the quoted decay time. Measured:
     // `--modenv-sweep` case 2 quotes 0.5 s and settles at 0.25 s.
 
-[120] src/bank.rs:1975
+[125] src/bank.rs:2031
     // CC71 and CC74 move the cutoff and resonance this envelope modulates
     // around, exactly as they do for the static coefficients in `make_params`.
     // The envelope times themselves are not touched by any controller:
     // CC72/73/75 are defined against the volume envelope.
 
-[121] src/bank.rs:1982
+[126] src/bank.rs:2038
     // The resonance-dependent half of `biquad_lowpass`, hoisted out so the
     // per-tile rebuild needs only a sine and a cosine.
 
-[122] src/bank.rs:1990
+[127] src/bank.rs:2046
         // Below a frame is instant, and instant is the default: the generator
         // default of -12000 timecents is one hundredth of a second at best and
         // zero as written.
 
-[123] src/bank.rs:2014
+[128] src/bank.rs:2070
 /// RBJ low-pass, normalised so resonance does not raise the passband level.
 /// `b2 == b0`, so it is not returned.
 ///
@@ -919,10 +944,10 @@
 /// normalising against the default Q instead keeps an unresonant filter at
 /// unity, so enabling the filter never shifts the mix level on its own.
 
-[124] src/bank.rs:2068
+[129] src/bank.rs:2124
         // Negative inverts: loud notes are the quiet ones, and nothing is
         // ever amplified above unity.
 
-[125] src/bank.rs:2080
+[130] src/bank.rs:2136
         // Resonance must not raise the passband: at +12 dB of Q the DC gain
         // should come down, not up.

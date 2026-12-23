@@ -7,7 +7,14 @@
 use crate::limiter::{LevelerSettings, LimiterMode};
 use anyhow::{bail, Result};
 
-/// Sample interpolation quality used by both the CPU reference and the GPU path. \[2\]
+/// `Config::coalesce_budget` by default: **512 MiB, the user's choice \[2\]
+pub const COALESCE_BUDGET_DEFAULT: u64 = 512 << 20;
+/// The smallest budget: one note-on waiting for its release.
+pub const COALESCE_BUDGET_MIN: u64 = 20;
+/// The largest: 8 GiB keeps the look-ahead to `2^30` entries, which the low 32 \[3\]
+pub const COALESCE_BUDGET_MAX: u64 = 8 << 30;
+
+/// Sample interpolation quality used by both the CPU reference and the GPU path. \[4\]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Interpolation {
@@ -43,9 +50,9 @@ impl Interpolation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum EnvelopeCurve {
-    /// Level falls by a constant number of dB per frame (multiplicative). \[3\]
+    /// Level falls by a constant number of dB per frame (multiplicative). \[5\]
     Exponential = 0,
-    /// Level falls by a constant amount per frame (additive). Matches the \[4\]
+    /// Level falls by a constant amount per frame (additive). Matches the \[6\]
     Linear = 1,
 }
 
@@ -59,30 +66,30 @@ impl EnvelopeCurve {
     }
 }
 
-/// What happens when a note-on arrives and the voice pool is full. \[5\]
+/// What happens when a note-on arrives and the voice pool is full. \[7\]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum StealRule {
-    /// Kill the voices with the smallest note id, i.e. the ones that started \[6\]
+    /// Kill the voices with the smallest note id, i.e. the ones that started \[8\]
     Oldest = 0,
     /// Refuse to start the new note instead of killing an old one.
     DropNew = 1,
-    /// Kill the voices with the lowest envelope level, which are the ones \[7\]
+    /// Kill the voices with the lowest envelope level, which are the ones \[9\]
     Quietest = 2,
 }
 
-/// Which of a saturated block's note-ons get admitted when they outnumber the \[8\]
+/// Which of a saturated block's note-ons get admitted when they outnumber the \[10\]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum AdmitRule {
-    /// Rank by `voice::admit_key`: opening amplitude on a logarithmic scale, \[9\]
+    /// Rank by `voice::admit_key`: opening amplitude on a logarithmic scale, \[11\]
     Loudest = 0,
-    /// Thin the block evenly by event position, ignoring what each note is. \[10\]
+    /// Thin the block evenly by event position, ignoring what each note is. \[12\]
     Even = 1,
 }
 
 impl Config {
-    /// How many of `queued` note-ons a block can admit, given `live` voices \[11\]
+    /// How many of `queued` note-ons a block can admit, given `live` voices \[13\]
     pub fn admit_take(&self, live: u32, queued: u32) -> u32 {
         let cap = self.max_voices;
         let want = queued.min(cap);
@@ -125,230 +132,264 @@ pub enum BackendKind {
     Cpu,
     /// wgpu compute pipeline.
     Gpu,
-    /// The convolution backend. Offline only, and see \[12\]
+    /// The convolution backend. Offline only, and see \[14\]
     Merlin,
 }
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Optional analytic sample rotation (`--phase-mode analytic`, contributed \[13\]
+    /// Optional analytic sample rotation (`--phase-mode analytic`, contributed \[15\]
     pub phase: crate::phase::PhaseSettings,
 
-    // [14]
+    // [16]
     pub sample_rate: u32,
-    /// Output channel count. Only 2 is implemented; kept here so the constant \[15\]
+    /// Output channel count. Only 2 is implemented; kept here so the constant \[17\]
     pub channels: u32,
 
-    // [16]
+    // [18]
     pub block_frames: u32,
-    /// Frames handled per workgroup reduction step inside the render shader. \[17\]
+    /// Frames handled per workgroup reduction step inside the render shader. \[19\]
     pub reduce_tile: u32,
-    /// Frames between note-off gate checks, and so the granularity of a \[18\]
+    /// Frames between note-off gate checks, and so the granularity of a \[20\]
     pub gate_frames: u32,
     /// Invocations per workgroup in the render pass. One voice per invocation.
     pub workgroup_size: u32,
-    /// Upper bound on workgroups dispatched by the render pass. Voices beyond \[19\]
+    /// Upper bound on workgroups dispatched by the render pass. Voices beyond \[21\]
     pub max_render_workgroups: u32,
-    /// The most voices one submission to the device renders, to start from. A \[20\]
+    /// The most voices one submission to the device renders, to start from. A \[22\]
     pub submit_voices: u32,
-    /// Upper bound on the grid taken by every *per-voice* pass: spawn, steal \[21\]
+    /// Upper bound on the grid taken by every *per-voice* pass: spawn, steal \[23\]
     pub max_pool_workgroups: u32,
 
-    // [22]
+    // [24]
     pub max_voices: u32,
-    /// Voices per (channel, key) note-on. SoundFont layers spawn one voice \[23\]
+    /// Voices per (channel, key) note-on. SoundFont layers spawn one voice \[25\]
     pub max_layers: u32,
     pub steal_rule: StealRule,
     /// Which note-ons survive when a block oversubscribes the pool.
     pub admit_rule: AdmitRule,
-    /// Note-ons quieter than this are not rendered at all. Each is skipped on \[24\]
+    /// Note-ons quieter than this are not rendered at all. Each is skipped on \[26\]
     pub min_velocity: u8,
-    /// Hold notes to BASSMIDI's 4 ms envelope grid: a note-off takes effect at \[25\]
+    /// Hold notes to BASSMIDI's 4 ms envelope grid: a note-off takes effect at \[27\]
     pub note_grid: bool,
-    /// How a tempo change moves the clock: BASSMIDI's file player (the \[26\]
+    /// With `note_grid`: a note whose note-off is on its note-on's own frame is \[28\]
+    pub instant_notes: bool,
+    /// How a tempo change moves the clock: BASSMIDI's file player (the \[29\]
     pub tempo_timing: crate::midi::TempoTiming,
-    /// Play the file as the 31-EDO template writes it: note keys read as \[27\]
+    /// Deliver events as a realtime player would, a video frame's worth at a \[30\]
+    pub rts: Option<crate::rts::Settings>,
+    /// Play the file as the 31-EDO template writes it: note keys read as \[31\]
     pub edo31: bool,
-    /// A tuning that gives every key a pitch of its own: see `tuning`. `None` is \[28\]
+    /// A tuning that gives every key a pitch of its own: see `tuning`. `None` is \[32\]
     pub tuning: Option<std::sync::Arc<crate::tuning::Tuning>>,
-    /// Apply MIDI Tuning Standard single-note tuning changes and bulk dumps, which \[29\]
+    /// Apply MIDI Tuning Standard single-note tuning changes and bulk dumps, which \[33\]
     pub mts_notes: bool,
-    /// Admission candidates one block may hold before they are thinned. \[30\]
+    /// Admission candidates one block may hold before they are thinned. \[34\]
     pub max_block_candidates: u32,
-    /// Build a pool-less backend's (merlin's) spawn commands for the next \[31\]
+    /// Build a pool-less backend's (merlin's) spawn commands for the next \[35\]
     pub prebuild_voices: bool,
-    /// Duplicate-note coalescing: note-ons that would build voices identical \[32\]
+    /// Duplicate-note coalescing: note-ons that would build voices identical \[36\]
     pub coalesce: bool,
-    /// How many note-ons the coalescing look-ahead reads past one whose release \[33\]
-    pub coalesce_window: u32,
-    /// Threads beside the drain's own that read the MIDI file for it \[34\]
+    /// Under `coalesce`, let note-ons that differ only in when they end share a \[37\]
+    pub coalesce_lengths: bool,
+    /// Under `coalesce`, let note-ons that end together share a voice at different \[38\]
+    pub coalesce_velocities: bool,
+    /// Under `coalesce`, let note-ons of different channels share a voice, where the \[39\]
+    pub coalesce_channels: bool,
+    /// Under `coalesce`, let a voice that stands for many note-ons be as hard to \[40\]
+    pub steal_weight: bool,
+    /// Bytes the coalescing look-ahead may hold -- 8 for each note-on read and \[41\]
+    pub coalesce_budget: u64,
+    /// Threads beside the drain's own that read the MIDI file for it \[42\]
     pub drain_threads: usize,
-    /// Tracks one worker merges before a reading of the file gets another \[35\]
+    /// Tracks one worker merges before a reading of the file gets another \[43\]
     pub drain_tracks_per_worker: usize,
-    /// Threads that build a block's admitted voices, `Driver::materialise`. \[36\]
+    /// Threads that build a block's admitted voices, `Driver::materialise`. \[44\]
     pub materialise_threads: usize,
-    /// The most spawn commands the driver builds at once for a backend that \[37\]
+    /// The most spawn commands the driver builds at once for a backend that \[45\]
     pub spawn_chunk: usize,
-    /// Ceiling on how much of the pool one block may steal, in percent. \[38\]
+    /// Ceiling on how much of the pool one block may steal, in percent. \[46\]
     pub max_steal_percent: u32,
-    /// Frames a stolen voice fades over instead of being cut. \[39\]
+    /// Frames a stolen voice fades over instead of being cut. \[47\]
     pub steal_fade_frames: u32,
-    /// Re-sort the voice pool by (region, envelope stage, phase) during \[40\]
+    /// Re-sort the voice pool by (region, envelope stage, phase) during \[48\]
     pub sort_voices: bool,
-    /// Skip the device for a block in which no voice is alive and none is \[41\]
+    /// Skip the device for a block in which no voice is alive and none is \[49\]
     pub skip_silence: bool,
 
     // ---- dsp -------------------------------------------------------------
     pub interpolation: Interpolation,
     pub decay_curve: EnvelopeCurve,
     pub release_curve: EnvelopeCurve,
-    /// Envelope level below which a releasing voice is considered dead. \[42\]
+    /// Envelope level below which a releasing voice is considered dead. \[50\]
     pub env_floor: f32,
-    /// Enable the per-voice low-pass filter. SoundFonts that leave the cutoff \[43\]
+    /// Enable the per-voice low-pass filter. SoundFonts that leave the cutoff \[51\]
     pub filter_enabled: bool,
-    /// `--volume` as a factor: 1 leaves the output as it is. \[44\]
+    /// Use the filter the soundfont asks for: its cutoff, resonance, velocity \[52\]
+    pub font_filter: bool,
+    /// `--volume` as a factor: 1 leaves the output as it is. \[53\]
     pub master_volume: f32,
-    /// High-pass the mix ahead of the limiter, removing the sub-audio \[45\]
+    /// High-pass the mix ahead of the limiter, removing the sub-audio \[54\]
     pub dc_blocker: bool,
     /// The DC blocker's corner, in Hz: a second-order Butterworth high-pass.
     pub dc_blocker_hz: f64,
-    /// How many copies of the params table the sound controllers CC71-CC75 may \[46\]
+    /// How many copies of the params table the sound controllers CC71-CC75 may \[55\]
     pub max_param_variants: u32,
     /// Apply the soft limiter to the mixed output.
     pub limiter: bool,
-    /// Which limiter runs. **A render from the command line, the guided \[47\]
+    /// Which limiter runs. **A render from the command line, the guided \[56\]
     pub limiter_mode: LimiterMode,
-    /// What `LimiterMode::Balanced` is tuned to. A preset with no flags: it \[48\]
+    /// What `LimiterMode::Balanced` is tuned to. A preset with no flags: it \[57\]
     pub leveler: LevelerSettings,
     /// Brickwall ceiling in dBFS. 0.0 is flat full scale.
     pub limiter_ceiling_db: f64,
     /// Brickwall lookahead in milliseconds. This is also the render latency.
     pub limiter_lookahead_ms: f64,
-    /// Brickwall release in milliseconds. Short keeps the material after a \[49\]
+    /// Brickwall release in milliseconds. Short keeps the material after a \[58\]
     pub limiter_release_ms: f64,
-    /// Time constant of the brickwall's sustained stage, in milliseconds. \[50\]
+    /// Time constant of the brickwall's sustained stage, in milliseconds. \[59\]
     pub limiter_sustain_ms: f64,
-    /// How long the brickwall keeps its gain, in milliseconds, after the \[51\]
+    /// How long the brickwall keeps its gain, in milliseconds, after the \[60\]
     pub limiter_hold_ms: f64,
-    /// Detect inter-sample peaks by 4x oversampling rather than looking at the \[52\]
+    /// Detect inter-sample peaks by 4x oversampling rather than looking at the \[61\]
     pub limiter_true_peak: bool,
     /// Limiter attack/release in seconds.
     pub limiter_attack: f32,
     pub limiter_release: f32,
 
-    // [53]
+    // [62]
     pub resample_pool: bool,
-    /// Soft ceiling on sample-pool bytes on the device. When the pool does not \[54\]
+    /// Soft ceiling on sample-pool bytes on the device. When the pool does not \[63\]
     pub sample_pool_budget: u64,
-    /// The most bytes of the sample pool one device buffer holds; 0, the \[55\]
+    /// The most bytes of the sample pool one device buffer holds; 0, the \[64\]
     pub pool_part_bytes: u64,
 
-    // [56]
+    // [65]
     pub clamp_output: bool,
 
-    /// Ramp channel gain across a gate tile instead of stepping it. \[57\]
+    /// Ramp channel gain across a gate tile instead of stepping it. \[66\]
     pub gain_ramp: bool,
 
-    /// Ramp biquad coefficients across a gate tile instead of switching them. \[58\]
+    /// Ramp biquad coefficients across a gate tile instead of switching them. \[67\]
     pub filter_ramp: bool,
 
-    /// Evaluate SF2 vibrato and tremolo LFOs. \[59\]
+    /// Evaluate SF2 vibrato and tremolo LFOs. \[68\]
     pub lfo_enabled: bool,
 
-    /// Evaluate the SF2 modulation envelope and its pitch and filter \[60\]
+    /// Evaluate the SF2 modulation envelope and its pitch and filter \[69\]
     pub mod_env_enabled: bool,
 
-    /// Use Kahan compensation for the per-thread partial sums in the reduce \[61\]
+    /// Use Kahan compensation for the per-thread partial sums in the reduce \[70\]
     pub kahan_reduce: bool,
-    /// The most render workgroups a block may have for the reduce pass to give \[62\]
+    /// The most render workgroups a block may have for the reduce pass to give \[71\]
     pub reduce_thin: u32,
     /// Check every output block for NaN/Inf. Always on in debug builds.
     pub nan_guard: bool,
-    /// Compile the shaders without naga's automatic bounds clamps and loop \[63\]
+    /// Compile the shaders without naga's automatic bounds clamps and loop \[72\]
     pub unchecked_shaders: bool,
 
-    // [64]
+    // [73]
     pub merlin_kernel_frames: u32,
     /// Release tail in seconds, for sizing the reference-point buckets.
     pub merlin_release_tail: f64,
-    /// Reference points per release span. Ten is the development notes section 3b's \[65\]
+    /// Reference points per release span. Ten is the development notes section 3b's \[74\]
     pub merlin_release_buckets: u32,
-    /// Ceiling on distinct entries -- `(waveform, release reference)` pairs -- \[66\]
+    /// Ceiling on distinct entries -- `(waveform, release reference)` pairs -- \[75\]
     pub merlin_max_entries: u32,
-    /// Ceiling on distinct cached **waveforms**, which is not the same number \[67\]
+    /// Ceiling on distinct cached **waveforms**, which is not the same number \[76\]
     pub merlin_max_waves: u32,
-    /// Kernel cache budget in MiB. **Zero derives it** from the entry ceiling \[68\]
+    /// Kernel cache budget in MiB. **Zero derives it** from the entry ceiling \[77\]
     pub merlin_cache_mb: u32,
-    /// **Host** budget for cached sustain renders, in MiB. \[69\]
+    /// **Host** budget for cached sustain renders, in MiB. \[78\]
     pub merlin_host_mb: u32,
-    /// Render merlin's sustain waveforms -- what its kernels and head rows are \[70\]
+    /// Render merlin's sustain waveforms -- what its kernels and head rows are \[79\]
     pub merlin_gpu_build: bool,
-    /// Notes a waveform must be asked for before merlin builds it a kernel. \[71\]
+    /// Notes a waveform must be asked for before merlin builds it a kernel. \[80\]
     pub merlin_promote_after: u32,
-    /// Count what the per-entry tail correction for CC7 would cost, and report \[72\]
+    /// Count what the per-entry tail correction for CC7 would cost, and report \[81\]
     pub merlin_probe_tails: bool,
     /// Ceiling on impulses in one partition step.
     pub merlin_max_impulses: u32,
-    /// Pretend one storage binding holds only this many KiB. **Zero means the \[73\]
+    /// Pretend one storage binding holds only this many KiB. **Zero means the \[82\]
     pub merlin_max_binding_kb: u32,
-    /// Ceiling on firing *rows* in one partition step. \[74\]
+    /// Ceiling on firing *rows* in one partition step. \[83\]
     pub merlin_max_fired: u32,
-    /// Distinct biquads merlin will hold, each owning two output buses. \[75\]
+    /// Distinct biquads merlin will hold, each owning two output buses. \[84\]
     pub merlin_max_filters: u32,
-    /// Frames of the sustaining waveform cached per distinct waveform, for the \[76\]
+    /// Frames of the sustaining waveform cached per distinct waveform, for the \[85\]
     pub merlin_head_frames: u32,
-    /// Round channel bend to this many cents before it reaches the cache key. \[77\]
+    /// Round channel bend to this many cents before it reaches the cache key. \[86\]
     pub merlin_bend_cents: f64,
-    /// Round each filter's cutoff to a grid of this many cents before it picks \[78\]
+    /// Round each filter's cutoff to a grid of this many cents before it picks \[87\]
     pub merlin_filter_cents: f64,
-    /// Key-major merlin's bucket pass in place of merlin: every note filed by \[79\]
+    /// Key-major merlin's bucket pass in place of merlin: every note filed by \[88\]
     pub merlin_bucket_pass: bool,
-    /// Key-major merlin in place of time-major merlin: every key rendered over \[80\]
+    /// Key-major merlin in place of time-major merlin: every key rendered over \[89\]
     pub merlin_key_major: bool,
-    /// Key-major on the device (`merlin::kmgpu`): the convolution, the heads, \[81\]
+    /// Key-major on the device (`merlin::kmgpu`): the convolution, the heads, \[90\]
     pub merlin_key_major_gpu: bool,
-    /// With `merlin_key_major_gpu`: the records come from merlin's own MIDI \[82\]
+    /// With `merlin_key_major_gpu`: the records come from merlin's own MIDI \[91\]
     pub merlin_key_parse: bool,
-    /// On the device, a (block, entry) pair with fewer impulses than this is \[83\]
+    /// On the device, a (block, entry) pair with fewer impulses than this is \[92\]
     pub merlin_km_direct_below: u32,
-    /// Frames of a sustain segment on the device, rounded up to a partition. \[84\]
+    /// Frames of a sustain segment on the device, rounded up to a partition. \[93\]
     pub merlin_km_segment: u32,
-    /// Frames of sustains one pool on the device holds. Past it a key's windows \[85\]
+    /// Frames of sustains one pool on the device holds. Past it a key's windows \[94\]
     pub merlin_km_pool_frames: u32,
-    /// Records of a key planned at once, past which the rest wait for the \[86\]
+    /// Records of a key planned at once, past which the rest wait for the \[95\]
     pub merlin_km_plan_records: u32,
-    /// The most of one key's records in one plan of the parsed render. A \[87\]
+    /// The most of one key's records in one plan of the parsed render. A \[96\]
     pub merlin_km_slice_records: u32,
-    /// The longest window of the per-key render, in frames. Zero is the most \[88\]
+    /// The longest window of the per-key render, in frames. Zero is the most \[97\]
     pub merlin_km_window: u32,
-    /// Note-ons of one key past which it comes from the parser a part at a \[89\]
+    /// Note-ons of one key past which it comes from the parser a part at a \[98\]
     pub merlin_km_stream_notes: u32,
     /// Records of a streamed key handed to the render at a time.
     pub merlin_km_stream_part: u32,
-    /// Records of a streamed key held in memory, past which those its windows \[90\]
+    /// Records of a streamed key held in memory, past which those its windows \[99\]
     pub merlin_km_stream_held: u32,
-    /// Controllers the key parser holds in memory, past which they go to disk \[91\]
+    /// Controllers the key parser holds in memory, past which they go to disk \[100\]
     pub merlin_km_ctl_held: u32,
-    /// Merlin refuses a MIDI file of this many bytes or more, before anything \[92\]
+    /// Merlin refuses a MIDI file of this many bytes or more, before anything \[101\]
     pub merlin_max_file_bytes: u64,
-    /// Bytes of prepared windows merlin's packing thread may have handed the \[93\]
+    /// Bytes of prepared windows merlin's packing thread may have handed the \[102\]
     pub merlin_km_ahead_bytes: u64,
-    /// For tests: the device's thread fails at its Nth window, to see what the \[94\]
+    /// What one run of a key's buses may take before the records of the buses \[103\]
+    pub merlin_km_split_bytes: u64,
+    /// For tests: the device's thread fails at its Nth window, to see what the \[104\]
     pub merlin_km_fail_device_at: u32,
-    /// Events a worker of merlin's pre-pass reads before it tells the render \[95\]
+    /// Events a worker of merlin's pre-pass reads before it tells the render \[105\]
     pub merlin_told_events: u32,
-    /// Merlin refuses a file of more note-ons than this. The pre-pass counts \[96\]
+    /// Merlin refuses a file of more note-ons than this. The pre-pass counts \[106\]
     pub merlin_max_notes: u64,
-    /// Bytes the key store leaves free on its disk. It stops there and the \[97\]
+    /// Bytes the key store leaves free on its disk. It stops there and the \[107\]
     pub merlin_disk_floor: u64,
-    /// Notes a bend moves under follow it: each channel's are rendered unbent \[98\]
+    /// Notes a bend moves under follow it: each channel's are rendered unbent \[108\]
     pub merlin_km_warp: bool,
-    /// The bucket store's memory, in MiB, past which its records go to a file. \[99\]
+    /// Notes a channel's gain (CC7, CC10, CC11, CC67 and their fine halves) \[109\]
+    pub merlin_km_gain: bool,
+    /// The channel LFOs (CC1 and CC33, CC76, CC77, CC92) move what they move \[110\]
+    pub merlin_km_lfo: bool,
+    /// A note's filter follows CC74 and CC71 while it sounds, tail included, \[111\]
+    pub merlin_km_filter: bool,
+    /// A note glides as the driver's do (`porta`: CC5, CC65, CC84), its glide \[112\]
+    pub merlin_km_porta: bool,
+    /// A note's release follows CC72 as the per-voice backend's does: the rate \[113\]
+    pub merlin_km_release: bool,
+    /// A note's attack and decay follow CC73 and CC75 while it is still in \[114\]
+    pub merlin_km_envelope: bool,
+    /// A note let go before its envelope settles is released exactly: over \[115\]
+    pub merlin_km_early_release: bool,
+    /// A note-off ends the oldest note its own track struck on its channel and \[116\]
+    pub merlin_km_track_pairing: bool,
+    /// The shortest stretch, in frames, from a note-off to where its envelope \[117\]
+    pub merlin_km_early_min: u32,
+    /// The bucket store's memory, in MiB, past which its records go to a file. \[118\]
     pub merlin_bucket_mb: u32,
-    /// Keep an order-free digest of every note merlin plans, copy by copy, and \[100\]
+    /// Keep an order-free digest of every note merlin plans, copy by copy, and \[119\]
     pub merlin_digest: bool,
 
-    // [101]
+    // [120]
     pub profile: bool,
     /// Force a specific wgpu backend, e.g. "vulkan" or "dx12".
     pub gpu_backend: Option<String>,
@@ -364,11 +405,11 @@ impl Default for Config {
             channels: 2,
 
             block_frames: 4096,
-            // [102]
+            // [121]
             reduce_tile: 4,
             gate_frames: 32,
             workgroup_size: 256,
-            // [103]
+            // [122]
             max_render_workgroups: 2048,
             submit_voices: 4_194_304,
             max_pool_workgroups: u32::MAX,
@@ -379,14 +420,20 @@ impl Default for Config {
             admit_rule: AdmitRule::Loudest,
             min_velocity: 0,
             note_grid: false,
+            instant_notes: false,
             tempo_timing: crate::midi::TempoTiming::Bassmidi,
+            rts: None,
             edo31: false,
             tuning: None,
             mts_notes: false,
             max_block_candidates: 1 << 27,
             prebuild_voices: true,
             coalesce: false,
-            coalesce_window: 1 << 22,
+            coalesce_lengths: true,
+            coalesce_velocities: false,
+            coalesce_channels: false,
+            steal_weight: false,
+            coalesce_budget: COALESCE_BUDGET_DEFAULT,
             drain_threads: 4,
             drain_tracks_per_worker: 8192,
             materialise_threads: 4,
@@ -401,9 +448,10 @@ impl Default for Config {
             release_curve: EnvelopeCurve::Exponential,
             env_floor: 1.0e-5, // -100 dB
             filter_enabled: true,
+            font_filter: true,
             master_volume: 1.0,
             dc_blocker: false,
-            // [104]
+            // [123]
             dc_blocker_hz: 15.0,
             max_param_variants: 32,
             limiter: true,
@@ -419,7 +467,7 @@ impl Default for Config {
             limiter_release: 0.1,
 
             resample_pool: true,
-            // [105]
+            // [124]
             sample_pool_budget: 2 << 30,
             pool_part_bytes: 0,
 
@@ -433,22 +481,22 @@ impl Default for Config {
             reduce_thin: 64,
             nan_guard: cfg!(debug_assertions),
             unchecked_shaders: false,
-            // [106]
+            // [125]
             merlin_kernel_frames: 0,
             merlin_release_tail: 1.82,
             merlin_release_buckets: 10,
-            // [107]
+            // [126]
             merlin_max_entries: 1 << 20,
-            // [108]
+            // [127]
             merlin_max_waves: 768,
             merlin_cache_mb: 0,
-            // [109]
+            // [128]
             merlin_host_mb: 4096,
             merlin_gpu_build: false,
             // 256, from the measured use-count curve; see the field docs.
             merlin_promote_after: 256,
             merlin_probe_tails: false,
-            // [110]
+            // [129]
             merlin_max_impulses: 1 << 22,
             merlin_max_binding_kb: 0,
             merlin_max_fired: 16384,
@@ -472,11 +520,21 @@ impl Default for Config {
             merlin_km_ctl_held: crate::merlin::keyparse::CTL_HELD,
             merlin_max_file_bytes: 200_000_000_000,
             merlin_km_ahead_bytes: crate::merlin::keymajor::AHEAD_BYTES,
+            merlin_km_split_bytes: 0,
             merlin_km_fail_device_at: 0,
             merlin_told_events: crate::merlin::keyparse::TOLD_EVERY,
             merlin_max_notes: 25_000_000_000,
             merlin_disk_floor: crate::merlin::keystore::DISK_FLOOR,
             merlin_km_warp: false,
+            merlin_km_gain: false,
+            merlin_km_lfo: false,
+            merlin_km_filter: false,
+            merlin_km_porta: false,
+            merlin_km_release: false,
+            merlin_km_envelope: false,
+            merlin_km_early_release: false,
+            merlin_km_track_pairing: true,
+            merlin_km_early_min: 256,
             merlin_bucket_mb: 0,
             merlin_digest: false,
 
@@ -488,10 +546,31 @@ impl Default for Config {
 }
 
 impl Config {
+    /// Whether a voice may stand for note-ons that end apart. Only with an \[130\]
+    pub fn merge_lengths(&self) -> bool {
+        self.coalesce && self.coalesce_lengths && self.release_curve == EnvelopeCurve::Exponential
+    }
+
+    /// What a `TempoClock` for this render is made with.
+    pub fn timing(&self) -> crate::midi::Timing {
+        crate::midi::Timing { tempo: self.tempo_timing, rts: self.rts }
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.phase.validate()?;
-        if self.coalesce && self.coalesce_window == 0 {
-            bail!("--coalesce-window must be at least 1 note-on");
+        if self.instant_notes && !self.note_grid {
+            bail!("instant_notes needs note_grid, whose steps it holds a note to");
+        }
+        if let Some(rts) = &self.rts {
+            rts.validate()?;
+        }
+        if self.coalesce && !(COALESCE_BUDGET_MIN..=COALESCE_BUDGET_MAX).contains(&self.coalesce_budget) {
+            bail!(
+                "--coalesce-budget-mib must be between 1 and {} MiB (coalesce_budget is {} bytes, and at least {})",
+                COALESCE_BUDGET_MAX >> 20,
+                self.coalesce_budget,
+                COALESCE_BUDGET_MIN
+            );
         }
         if self.edo31 && self.tuning.is_some() {
             bail!(
@@ -536,7 +615,7 @@ impl Config {
                 self.block_frames
             );
         }
-        // [111]
+        // [131]
         let shared_bytes = self.workgroup_size as u64 * (self.reduce_tile as u64 * 2 + 1) * 4;
         if shared_bytes > 49152 {
             bail!(
@@ -547,7 +626,7 @@ impl Config {
                 shared_bytes
             );
         }
-        // [112]
+        // [132]
         if self.workgroup_size < self.reduce_tile * 2 {
             bail!(
                 "workgroup_size {} must be at least twice reduce_tile {}",
@@ -581,7 +660,7 @@ impl Config {
         if !(0.0..=2.0).contains(&self.master_volume) {
             bail!("master_volume {} must be in 0..=2", self.master_volume);
         }
-        // [113]
+        // [133]
         if !(1.0..=200.0).contains(&self.dc_blocker_hz) || self.dc_blocker_hz >= self.sample_rate as f64 / 10.0 {
             bail!("dc_blocker_hz {} must be in 1..=200 and under a tenth of the rate", self.dc_blocker_hz);
         }
@@ -622,7 +701,7 @@ impl Config {
                 self.max_steal_percent
             );
         }
-        // [114]
+        // [134]
         if self.max_layers > 255 {
             bail!("max_layers {} must be at most 255", self.max_layers);
         }
@@ -640,22 +719,22 @@ impl Config {
         10f64.powf(self.limiter_ceiling_db / 20.0)
     }
 
-    /// Frames in which a steal may be scheduled. The fade has to finish inside \[115\]
+    /// Frames in which a steal may be scheduled. The fade has to finish inside \[135\]
     pub fn steal_span(&self) -> u32 {
         self.block_frames.saturating_sub(self.steal_fade_frames).max(1)
     }
 
-    /// Frames in one step of the envelope grid: 4 ms, 192 frames at 48 kHz. \[116\]
+    /// Frames in one step of the envelope grid: 4 ms, 192 frames at 48 kHz. \[136\]
     pub fn env_step_frames(&self) -> u32 {
         (self.sample_rate / 250).clamp(1, crate::voice::GRID_MASK)
     }
 
-    /// Voice slots to allocate. A stolen voice keeps sounding until its own \[117\]
+    /// Voice slots to allocate. A stolen voice keeps sounding until its own \[137\]
     pub fn pool_slots(&self) -> u32 {
         self.max_voices.saturating_add(self.max_steal())
     }
 
-    /// The most voices one block may steal. Integer arithmetic, and both \[118\]
+    /// The most voices one block may steal. Integer arithmetic, and both \[138\]
     pub fn max_steal(&self) -> u32 {
         let n = self.max_voices as u64 * self.max_steal_percent as u64 / 100;
         (n as u32).max(1)
@@ -675,7 +754,7 @@ impl Config {
         self.sample_rate as f64
     }
 
-    /// Frames of the sustaining waveform merlin caches per waveform, which is \[119\]
+    /// Frames of the sustaining waveform merlin caches per waveform, which is \[139\]
     pub fn merlin_head(&self) -> u32 {
         if self.merlin_head_frames == 0 {
             self.sample_rate * 10

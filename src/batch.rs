@@ -301,7 +301,7 @@ impl BatchPlan {
     }
 }
 
-/// How the files of a batch are scanned for a note key over 127, which is how \[15\]
+/// How the files of a batch are scanned for the 31-EDO template: a note key \[15\]
 fn extended_key_files(jobs: &[Job]) -> Vec<usize> {
     let mut seen = std::collections::HashSet::new();
     let once: Vec<(usize, &Path)> = jobs
@@ -318,7 +318,7 @@ fn extended_key_files(jobs: &[Job]) -> Vec<usize> {
             .map(|part| {
                 scope.spawn(move || {
                     part.iter()
-                        .filter(|(_, p)| crate::midi::uses_extended_keys(p).unwrap_or(false))
+                        .filter(|(_, p)| crate::midi::written_for_31edo(p).unwrap_or(false))
                         .map(|&(i, _)| i)
                         .collect::<Vec<_>>()
                 })
@@ -352,7 +352,7 @@ fn refuse_31edo(jobs: &[Job]) -> Result<()> {
         named.push(format!("and {} more", wide.len() - 3));
     }
     bail!(
-        "{} {} note keys over 127: written for the 31-EDO template, which a batch cannot \
+        "{} {} note keys over 127 and scale/octave tuning: written for the 31-EDO template, which a batch cannot \
          render yet. Render such a file on its own, with --31edo",
         named.join(", "),
         if wide.len() == 1 { "has" } else { "have" }

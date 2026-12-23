@@ -49,8 +49,10 @@ struct Pool {
     rel_age: Vec<u32>,
     /// The 48-bit note id alone. The device keeps it in two words with a \[7\]
     note_id: Vec<u64>,
-    /// That high word as spawned, for its glide byte. See `porta`.
+    /// That high word as spawned, for its glide byte (`porta`) and its stack's \[8\]
     glide: Vec<u32>,
+    /// How many note-ons the voice stands for that may end apart, in the high \[9\]
+    copies: Vec<u32>,
 }
 
 impl Pool {
@@ -86,6 +88,7 @@ impl Pool {
             rel_age,
             note_id,
             glide,
+            copies,
         } = self;
         e.len_of(self.len());
         e.pod(rotation);
@@ -102,6 +105,7 @@ impl Pool {
         }
         e.u64s(note_id);
         e.u32s(glide);
+        e.u32s(copies);
     }
 
     fn load(d: &mut Dec) -> Result<Pool> {
@@ -133,6 +137,7 @@ impl Pool {
             rel_age: d.u32s()?,
             note_id: d.u64s()?,
             glide: d.u32s()?,
+            copies: d.u32s()?,
         };
         let lens = [
             p.rotation.len(),
@@ -160,6 +165,7 @@ impl Pool {
             p.rel_age.len(),
             p.note_id.len(),
             p.glide.len(),
+            p.copies.len(),
         ];
         if lens.iter().any(|&l| l != n) {
             anyhow::bail!("the saved voice pool has fields of different lengths");
@@ -167,7 +173,7 @@ impl Pool {
         Ok(p)
     }
 
-    /// `env_phase` is the block's position on the envelope grid, from which \[8\]
+    /// `env_phase` is the block's position on the envelope grid, from which \[10\]
     fn push(&mut self, c: &SpawnCmd, env_phase: u32, step: u32) {
         self.rotation.push(c.rotation);
         self.phase.push(Fixed::from_parts(c.phase_hi, c.phase_lo));
@@ -189,10 +195,11 @@ impl Pool {
         self.gate_slot.push(c.gate_slot | (grid << GRID_SHIFT));
         self.ordinal.push(c.ordinal);
         self.start_rel.push(c.start_rel);
-        // [9]
-        self.born_variant.push((c.variant + 1) | (c.row_bias << 16));
+        // [11]
+        self.born_variant.push((c.variant + 1) | ((c.row_bias & 1) << 16));
+        self.copies.push(crate::voice::copies_word(c.row_bias));
         self.stop_rel.push(0);
-        // [10]
+        // [12]
         self.age.push(0u32.wrapping_sub(c.start_rel));
         self.rel_age.push(NO_RELEASE_AGE);
         self.note_id
@@ -201,7 +208,7 @@ impl Pool {
     }
 
     fn swap_remove_compact(&mut self, keep: &[bool]) {
-        // [11]
+        // [13]
         let mut w = 0usize;
         for (r, &alive) in keep.iter().enumerate().take(self.len()) {
             if alive {
@@ -231,6 +238,7 @@ impl Pool {
                     self.rel_age[w] = self.rel_age[r];
                     self.note_id[w] = self.note_id[r];
                     self.glide[w] = self.glide[r];
+                    self.copies[w] = self.copies[r];
                 }
                 w += 1;
             }
@@ -264,10 +272,11 @@ impl Pool {
         self.rel_age.truncate(n);
         self.note_id.truncate(n);
         self.glide.truncate(n);
+        self.copies.truncate(n);
     }
 }
 
-/// The tremolo's linear gain at `age`: exactly one while the modulation LFO is \[12\]
+/// The tremolo's linear gain at `age`: exactly one while the modulation LFO is \[14\]
 #[inline]
 fn lfo_tremolo(p: &RegionParams, age: u32) -> f32 {
     let d = p.mod_lfo_delay();
@@ -278,7 +287,7 @@ fn lfo_tremolo(p: &RegionParams, age: u32) -> f32 {
     1.0 + (x.exp2() - 1.0) * on
 }
 
-/// A voice's age at a block frame, from the age stored for the top of the \[13\]
+/// A voice's age at a block frame, from the age stored for the top of the \[15\]
 #[inline]
 fn note_age(raw: u32) -> u32 {
     if raw >= 0x8000_0000 {
@@ -288,7 +297,7 @@ fn note_age(raw: u32) -> u32 {
     }
 }
 
-/// What a release subtracts every frame, or zero to multiply by the region's \[14\]
+/// What a release subtracts every frame, or zero to multiply by the region's \[16\]
 #[inline]
 fn release_fall(p: &RegionParams, level: f32, left: u32, exp_release: bool) -> f32 {
     if p.flags & RP_SHORT_RELEASE != 0 {
@@ -310,21 +319,21 @@ pub struct CpuSynth {
     off_meta: Vec<u32>,
     off_runs: Vec<u32>,
     chan_rows: Vec<u32>,
-    /// Channels a row of `chan_rows` covers, which grows with the ports a file \[15\]
+    /// Channels a row of `chan_rows` covers, which grows with the ports a file \[17\]
     channels: usize,
-    /// Copies of the params table beyond the bank's own. Index 0 is the \[16\]
+    /// Copies of the params table beyond the bank's own. Index 0 is the \[18\]
     variants: Vec<std::sync::Arc<Vec<RegionParams>>>,
     /// Modulation-envelope tables, one per params variant beyond zero.
     menv_variants: Vec<std::sync::Arc<Vec<ModEnvParams>>>,
     bend_active: bool,
     gain_active: bool,
     variant_active: bool,
-    /// Replaces the bank's params for variant 0, for the whole render rather \[17\]
+    /// Replaces the bank's params for variant 0, for the whole render rather \[19\]
     base_params: Option<std::sync::Arc<Vec<RegionParams>>>,
     cut_active: bool,
     tiles: usize,
     tile_frames: usize,
-    /// Portamento's speeds and exponent table, the same numbers the device \[18\]
+    /// Portamento's speeds and exponent table, the same numbers the device \[20\]
     glide_tab: Vec<u32>,
     /// This block's position on the envelope grid. Mirrors `GpuSynth`'s.
     env_phase: u32,
@@ -334,7 +343,7 @@ pub struct CpuSynth {
 }
 
 impl CpuSynth {
-    /// Construct a synth, panicking on invalid settings or preparation failure. \[19\]
+    /// Construct a synth, panicking on invalid settings or preparation failure. \[21\]
     pub fn new(cfg: &Config, bank: Arc<Bank>) -> Self {
         Self::try_new(cfg, bank).expect("CPU synth preparation failed; use try_new to handle setup errors")
     }
@@ -377,12 +386,12 @@ impl CpuSynth {
         }
     }
 
-    /// Override the params every voice reads on variant 0, for the whole \[20\]
+    /// Override the params every voice reads on variant 0, for the whole \[22\]
     pub fn set_base_params(&mut self, params: std::sync::Arc<Vec<RegionParams>>) {
         self.base_params = Some(params);
     }
 
-    /// Read one pool sample, normalised the same way `unpack2x16snorm` does on \[21\]
+    /// Read one pool sample, normalised the same way `unpack2x16snorm` does on \[23\]
     #[inline(always)]
     fn fetch(&self, base: u32, idx: u32) -> f32 {
         let i = (base + idx) as usize;
@@ -390,7 +399,7 @@ impl CpuSynth {
         (v as f32 * (1.0 / 32767.0)).max(-1.0)
     }
 
-    /// Which queued spawn the `i`-th accepted one is. The driver has already \[22\]
+    /// Which queued spawn the `i`-th accepted one is. The driver has already \[24\]
     #[inline(always)]
     fn pick(&self, i: usize, want: usize, take: usize) -> usize {
         match self.cfg.admit_rule {
@@ -399,7 +408,7 @@ impl CpuSynth {
         }
     }
 
-    /// The 64-bit key voice stealing selects the k smallest of. Mirrors \[23\]
+    /// The 64-bit key voice stealing selects the k smallest of. Mirrors \[25\]
     #[inline(always)]
     fn steal_key(&self, i: usize) -> u64 {
         let id = self.pool.note_id[i];
@@ -407,11 +416,11 @@ impl CpuSynth {
             return id;
         }
         let level = self.pool.env_level[i].clamp(0.0, 1.0);
-        let q = (level * 65535.0) as u32 as u64;
-        (q << 48) | (id & 0x0000_FFFF_FFFF_FFFF)
+        let q = ((level * stack_weight(self.pool.glide[i])).min(STEAL_CAP) * 65535.0) as u32 as u64;
+        (q << 43) | (id & ((1 << 43) - 1))
     }
 
-    /// One region's DSP constants out of one copy of the params table. \[24\]
+    /// One region's DSP constants out of one copy of the params table. \[26\]
     #[inline(always)]
     fn params_of(&self, variant: u32, params_base: usize) -> RegionParams {
         match variant.checked_sub(1) {
@@ -428,7 +437,7 @@ impl CpuSynth {
         }
     }
 
-    /// The modulation-envelope entry beside `params_of`'s, from the same \[25\]
+    /// The modulation-envelope entry beside `params_of`'s, from the same \[27\]
     #[inline(always)]
     fn menv_of(&self, variant: u32, params_base: usize) -> ModEnvParams {
         let fallback = || {
@@ -449,7 +458,7 @@ impl CpuSynth {
         }
     }
 
-    /// Index of the sample `off` frames after `idx`, honouring the loop. \[26\]
+    /// Index of the sample `off` frames after `idx`, honouring the loop. \[28\]
     #[inline(always)]
     fn advance_index(idx: u32, off: i32, looping: bool, loop_start: u32, loop_end: u32, len: u32) -> u32 {
         let raw = idx as i64 + off as i64;
@@ -577,16 +586,16 @@ impl Backend for CpuSynth {
                     return Ok(());
                 }
                 StealRule::Oldest | StealRule::Quietest => {
-                    // [27]
+                    // [29]
                     let need = (live + want).saturating_sub(cap);
-                    // [28]
+                    // [30]
                     let need = need.min(live).min(self.cfg.max_steal() as usize);
                     if need > 0 {
                         let mut order: Vec<u32> = (0..live as u32).collect();
                         order.select_nth_unstable_by_key(need - 1, |&i| {
                             self.steal_key(i as usize)
                         });
-                        // [29]
+                        // [31]
                         let span = self.cfg.steal_span();
                         for &i in &order[..need] {
                             let id = self.pool.note_id[i as usize] as u32;
@@ -594,7 +603,7 @@ impl Backend for CpuSynth {
                         }
                         self.stolen += need as u64;
                     }
-                    // [30]
+                    // [32]
                     let take = want.min(cap - (live - need));
                     self.dropped += (want - take) as u64;
                     for i in 0..take {
@@ -611,7 +620,7 @@ impl Backend for CpuSynth {
         Ok(())
     }
 
-    /// The reference backend has no device, so there is nothing to overlap: \[31\]
+    /// The reference backend has no device, so there is nothing to overlap: \[33\]
     fn submit(&mut self) -> Result<()> {
         Ok(())
     }
@@ -627,6 +636,7 @@ impl Backend for CpuSynth {
         let fade = self.cfg.steal_fade_frames as usize;
         let step_frames = self.cfg.env_step_frames();
         let n = self.pool.len();
+        let merging = self.cfg.merge_lengths();
 
         for v in 0..n {
             let stage0 = self.pool.env_stage[v];
@@ -634,18 +644,18 @@ impl Backend for CpuSynth {
                 continue;
             }
             let params_base = self.pool.params[v] as usize;
-            // [32]
+            // [34]
             let packed = self.pool.born_variant[v];
             let born_variant = packed & 0xFFFF;
-            // [33]
+            // [35]
             let born_bias = (packed >> 16) as usize;
             let mut variant = born_variant.saturating_sub(1);
             let mut p: RegionParams = self.params_of(variant, params_base);
             let mut use_filter = p.flags & RP_FILTER != 0;
-            // [34]
+            // [36]
             let (mut cb0, mut cb1, mut ca1, mut ca2) = (p.b0, p.b1, p.a1, p.a2);
             let (mut db0, mut db1, mut da1, mut da2) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-            // [35]
+            // [37]
             let mut filter_mix = if use_filter { 1.0f32 } else { 0.0f32 };
             let mut d_filter_mix = 0.0f32;
 
@@ -659,13 +669,15 @@ impl Backend for CpuSynth {
             // The envelope grid sits above the slot; see `voice::GRID_SHIFT`.
             let slot_word = self.pool.gate_slot[v];
             let gate_slot = (slot_word & SLOT_MASK) as usize;
+            // [38]
+            let mut copies = self.pool.copies[v];
             let ordinal = self.pool.ordinal[v];
-            // [36]
-            let base_gain_l = self.pool.gain_l[v];
-            let base_gain_r = self.pool.gain_r[v];
+            // [39]
+            let mut base_gain_l = self.pool.gain_l[v];
+            let mut base_gain_r = self.pool.gain_r[v];
             let mut gain_l = base_gain_l;
             let mut gain_r = base_gain_r;
-            // [37]
+            // [40]
             let mut d_gain_l = 0.0f32;
             let mut d_gain_r = 0.0f32;
             let inv_gate_tile = 1.0f32 / self.tile_frames as f32;
@@ -673,7 +685,7 @@ impl Backend for CpuSynth {
             // Step after bend but before the LFOs; see `render.wgsl`.
             let mut bent = base_step;
             let age0 = self.pool.age[v];
-            // [38]
+            // [41]
             let mut lfo_factor = 1u32 << 24;
             let rtile = self.cfg.reduce_tile as usize;
             let channel = ChannelTable::channel_of(gate_slot as u32);
@@ -686,17 +698,21 @@ impl Backend for CpuSynth {
             let mut z2 = self.pool.filt_z2[v];
             let start_rel = self.pool.start_rel[v] as usize;
             let mut stop_rel = self.pool.stop_rel[v] as usize;
-            // [39]
+            // [42]
             let born_tile = start_rel / self.tile_frames;
-            // [40]
+            // [43]
             let grid = self.cfg.note_grid;
             let phase_now = self.env_phase;
             let born_here = born_variant != 0;
             let mut release_frame = usize::MAX;
+            let mut instant = false;
             if stage0 < ENV_RELEASE {
                 if ordinal <= self.off_meta[gate_slot * 2] {
-                    // [41]
-                    release_frame = if grid && !born_here {
+                    // [44]
+                    release_frame = if self.cfg.instant_notes && age0 == 1 {
+                        // [45]
+                        step_frames as usize
+                    } else if grid && !born_here {
                         (fall_left(phase_now, slot_word, 0, step_frames) % step_frames) as usize
                     } else {
                         0
@@ -709,7 +725,12 @@ impl Backend for CpuSynth {
                     } else {
                         off as usize
                     };
+                    instant = self.cfg.instant_notes && born_here && off as usize == start_rel;
                 }
+            }
+            // [46]
+            if instant && p.flags & RP_SHORT_RELEASE == 0 {
+                release_frame = release_start(phase_now, slot_word, start_rel as u32 + 1, step_frames) as usize;
             }
             // What the release subtracts every frame. See `release_fall`.
             let mut rel_d = if grid && stage0 == ENV_RELEASE {
@@ -718,8 +739,14 @@ impl Backend for CpuSynth {
             } else {
                 0.0f32
             };
+            // [47]
+            let mut rel_b = 0.0f32;
+            if merging && stage0 == ENV_RELEASE && (copies >> 16) & COPIES_MAX > 1 {
+                rel_d = 0.0;
+                release_frame = 0;
+            }
 
-            // [42]
+            // [48]
             let sr = self.cfg.sample_rate as f32;
             let mut use_menv = self.cfg.mod_env_enabled && p.flags & RP_MOD_ENV != 0;
             let mut mp = if use_menv {
@@ -734,7 +761,7 @@ impl Backend for CpuSynth {
             let mut menv_filter = use_menv && mp.to_filter != 0.0;
 
             'voice: for tile in 0..self.tiles {
-                // [43]
+                // [49]
                 let mut tgt_l = base_gain_l;
                 let mut tgt_r = base_gain_r;
                 let mut snap = tile == 0;
@@ -742,10 +769,10 @@ impl Backend for CpuSynth {
                 if self.bend_active || self.gain_active || self.variant_active || self.cut_active
                 {
                     let ci = (tile * self.channels + channel) * CHAN_FIELDS;
-                    // [44]
+                    // [50]
                     let bias = if born_variant != 0 && tile <= born_tile { born_bias } else { 0 };
                     let gi = ((tile + bias) * self.channels + channel) * CHAN_FIELDS;
-                    // [45]
+                    // [51]
                     if self.cut_active {
                         let cut = self.chan_rows[ci + CHAN_CUT] as usize;
                         if cut != 0 && stop_rel == 0 {
@@ -763,7 +790,7 @@ impl Backend for CpuSynth {
                     if self.gain_active {
                         tgt_l = base_gain_l * f32::from_bits(self.chan_rows[gi + CHAN_GAIN_L]);
                         tgt_r = base_gain_r * f32::from_bits(self.chan_rows[gi + CHAN_GAIN_R]);
-                        // [46]
+                        // [52]
                         if self.cfg.gain_ramp && tile > born_tile {
                             d_gain_l = (tgt_l - gain_l) * inv_gate_tile;
                             d_gain_r = (tgt_r - gain_r) * inv_gate_tile;
@@ -775,7 +802,7 @@ impl Backend for CpuSynth {
                             snap = true;
                         }
                     }
-                    // [47]
+                    // [53]
                     db0 = 0.0;
                     db1 = 0.0;
                     da1 = 0.0;
@@ -783,27 +810,31 @@ impl Backend for CpuSynth {
                     d_filter_mix = 0.0;
                     if self.variant_active {
                         let want = self.chan_rows[ci + CHAN_VARIANT];
-                        // [48]
+                        // [54]
                         let born_here = born_variant != 0 && tile <= born_tile;
                         if want != variant && !born_here {
                             variant = want;
                             let was_filtering = use_filter;
                             p = self.params_of(variant, params_base);
-                            // [49]
+                            // [55]
                             use_filter = p.flags & RP_FILTER != 0;
-                            // [50]
+                            // [56]
                             if grid && stage == ENV_RELEASE {
                                 let f = (tile * self.tile_frames) as u32;
                                 let left = fall_left(phase_now, slot_word, f, step_frames);
                                 rel_d = release_fall(&p, level, left, exp_release);
                             }
-                            // [51]
+                            if rel_b != 0.0 {
+                                rel_d = 0.0;
+                                release_frame = 0;
+                            }
+                            // [57]
                             use_menv = self.cfg.mod_env_enabled && p.flags & RP_MOD_ENV != 0;
                             if use_menv {
                                 mp = self.menv_of(variant, params_base);
                             }
                             menv_filter = use_menv && mp.to_filter != 0.0;
-                            // [52]
+                            // [58]
                             let ramp_ok = self.cfg.filter_ramp && tile > born_tile;
                             if ramp_ok && use_filter && was_filtering {
                                 db0 = (p.b0 - cb0) * inv_gate_tile;
@@ -811,7 +842,7 @@ impl Backend for CpuSynth {
                                 da1 = (p.a1 - ca1) * inv_gate_tile;
                                 da2 = (p.a2 - ca2) * inv_gate_tile;
                             } else if ramp_ok && use_filter != was_filtering {
-                                // [53]
+                                // [59]
                                 if use_filter {
                                     z1 = 0.0;
                                     z2 = 0.0;
@@ -844,7 +875,7 @@ impl Backend for CpuSynth {
                     }
                 }
 
-                // [54]
+                // [60]
                 if vflags > crate::porta::FLAG_BITS {
                     let from = if self.bend_active { bent } else { base_step };
                     let f = (tile * self.tile_frames).max(start_rel) as u32;
@@ -852,7 +883,7 @@ impl Backend for CpuSynth {
                     step = bent;
                 }
 
-                // [55]
+                // [61]
                 if self.cfg.lfo_enabled {
                     let f = tile * self.tile_frames;
                     let age = note_age(age0.wrapping_add(f as u32));
@@ -873,7 +904,7 @@ impl Backend for CpuSynth {
                     let modl =
                         lfo_tri(age.wrapping_sub(md).wrapping_mul(p.mod_lfo_inc)) * on_mod as f32;
                     let cents = vp * vib + mlp * modl;
-                    // [56]
+                    // [62]
                     let one = 1u32 << 24;
                     let fx = ((cents * (1.0 / 1200.0)).exp2() * 16_777_216.0) as u32;
                     lfo_factor = one.wrapping_add(fx.wrapping_sub(one).wrapping_mul(on_vib | on_mod));
@@ -884,13 +915,13 @@ impl Backend for CpuSynth {
                 for i in 0..self.tile_frames {
                     let f = f0 + i;
 
-                    // [57]
+                    // [63]
                     if f.is_multiple_of(rtile) && use_menv {
                         let age = note_age(age0.wrapping_add(f as u32));
                         let mut menv_factor = 0u32;
                         if use_menv {
                             let l = mod_env_level(&mp, age, rel_age, &self.bank.menv_log2);
-                            // [58]
+                            // [64]
                             if mp.to_pitch != 0.0 {
                                 let i = mod_env_pitch_index(
                                     mp.to_pitch * l,
@@ -900,7 +931,7 @@ impl Backend for CpuSynth {
                                     self.bank.menv_factors.get(i as usize).copied().unwrap_or(0);
                             }
                             if menv_filter {
-                                // [59]
+                                // [65]
                                 let fc = cents_to_hz(mp.fc_cents + mp.to_filter * l);
                                 let c = biquad_lowpass_pre(fc, mp.q_gain, mp.q_inv_2q, sr);
                                 cb0 = c.0;
@@ -913,10 +944,61 @@ impl Backend for CpuSynth {
                                 da2 = 0.0;
                             }
                         }
-                        // [60]
+                        // [66]
                         step = bent.scale(lfo_factor);
                         if menv_factor != 0 {
                             step = step.scale(menv_factor);
+                        }
+                    }
+
+                    // [67]
+                    if merging
+                        && f.is_multiple_of(rtile)
+                        && stage != ENV_DEAD
+                        && release_frame < f + rtile
+                        && start_rel < f + rtile
+                        && (copies >> 16) & COPIES_MAX > 1
+                    {
+                        let (gain, next, over) = release_copies(
+                            &p,
+                            &self.off_meta,
+                            &self.off_runs,
+                            slot_word,
+                            ordinal,
+                            &mut copies,
+                            stage == ENV_ATTACK && level < 1.0,
+                            born_here,
+                            start_rel as u32,
+                            f as u32,
+                            rtile as u32,
+                            (phase_now, step_frames),
+                            grid,
+                            (self.cfg.instant_notes, age0),
+                        );
+                        stage = ENV_RELEASE;
+                        release_frame = next.map_or(usize::MAX, |n| n as usize);
+                        rel_b = gain;
+                        level = level.clamp(2.0 * floor, 1.0);
+                        if over && level <= 2.0 * floor {
+                            stage = ENV_DEAD;
+                            level = 0.0;
+                        } else if over {
+                            // An ordinary release from here, from full level.
+                            z1 /= level;
+                            z2 /= level;
+                            base_gain_l *= level;
+                            base_gain_r *= level;
+                            self.pool.gain_l[v] = base_gain_l;
+                            self.pool.gain_r[v] = base_gain_r;
+                            gain_l *= level;
+                            gain_r *= level;
+                            d_gain_l *= level;
+                            d_gain_r *= level;
+                            level = 1.0;
+                            if grid {
+                                let left = fall_left(phase_now, slot_word, f as u32, step_frames);
+                                rel_d = release_fall(&p, level, left, exp_release);
+                            }
                         }
                     }
 
@@ -927,7 +1009,7 @@ impl Backend for CpuSynth {
                         break 'voice;
                     }
 
-                    // [61]
+                    // [68]
                     if stage < ENV_RELEASE && f >= release_frame {
                         stage = ENV_RELEASE;
                         level = level.min(1.0);
@@ -946,7 +1028,7 @@ impl Backend for CpuSynth {
                         break 'voice;
                     }
 
-                    // [62]
+                    // [69]
                     match stage {
                         ENV_ATTACK => {
                             level += p.attack_rate;
@@ -977,10 +1059,10 @@ impl Backend for CpuSynth {
                                 if rel_d != 0.0 {
                                     level - rel_d
                                 } else {
-                                    level * p.release_coef
+                                    level * p.release_coef + rel_b
                                 }
                             } else if exp_release {
-                                level * p.release_coef
+                                level * p.release_coef + rel_b
                             } else {
                                 level - p.release_coef
                             };
@@ -1008,7 +1090,7 @@ impl Backend for CpuSynth {
 
                     // Transposed direct form II. b2 == b0.
                     let y = if d_filter_mix != 0.0 {
-                        // [63]
+                        // [70]
                         let fy = cb0 * x + z1;
                         z1 = cb1 * x - ca1 * fy + z2;
                         z2 = cb0 * x - ca2 * fy;
@@ -1025,7 +1107,7 @@ impl Backend for CpuSynth {
                         x
                     };
 
-                    // [64]
+                    // [71]
                     let y = if stop_rel != 0 && f + 1 >= stop_rel {
                         let d = f + 1 - stop_rel;
                         if d >= fade {
@@ -1039,7 +1121,7 @@ impl Backend for CpuSynth {
                     };
                     self.mix[f * 2] += (y * gain_l) as f64;
                     self.mix[f * 2 + 1] += (y * gain_r) as f64;
-                    // [65]
+                    // [72]
                     gain_l += d_gain_l;
                     gain_r += d_gain_r;
                     cb0 += db0;
@@ -1071,9 +1153,10 @@ impl Backend for CpuSynth {
             if vflags > crate::porta::FLAG_BITS {
                 self.pool.flags[v] = crate::porta::advance(vflags, self.cfg.block_frames);
             }
-            // [66]
+            // [73]
             self.pool.age[v] = age0.wrapping_add(self.cfg.block_frames);
             self.pool.rel_age[v] = rel_age;
+            self.pool.copies[v] = copies;
         }
 
         // Reduce to the output block.
@@ -1113,6 +1196,7 @@ impl Backend for CpuSynth {
     fn stats(&self) -> BlockStats {
         BlockStats {
             active_voices: self.pool.len() as u64,
+            effective_voices: self.pool.copies.iter().map(|&c| crate::voice::stands_for(c) as u64).sum(),
             stolen: self.stolen,
             dropped: self.dropped,
             peak: self.peak,
@@ -1130,14 +1214,14 @@ impl Backend for CpuSynth {
             phase_bank: _,
             cfg: _,
             bank: _,
-            // [67]
+            // [74]
             base_params: _,
             variants: _,
             menv_variants: _,
             glide_tab: _,
             tiles: _,
             tile_frames: _,
-            // [68]
+            // [75]
             mix: _,
             off_meta: _,
             off_runs: _,

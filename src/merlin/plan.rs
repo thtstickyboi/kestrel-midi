@@ -25,10 +25,14 @@ pub struct WaveKey {
     pub env: [u32; 10],
     /// The modulation envelope, also by value, and zero when the region drives \[5\]
     pub menv: [u32; 7],
+    /// A glide's speed and direction, the note-id high word's top byte \[6\]
+    pub glide: u32,
+    /// A note's attack and decay changes (`kernel::EnvSched::key`), zero for \[7\]
+    pub env_sched: [u32; 6],
 }
 
 impl WaveKey {
-    /// `menv` is the region's modulation-envelope row, or `None` when the bank \[6\]
+    /// `menv` is the region's modulation-envelope row, or `None` when the bank \[8\]
     pub fn new(
         cmd: &crate::voice::SpawnCmd,
         p: &crate::bank::RegionParams,
@@ -42,6 +46,8 @@ impl WaveKey {
             loop_end: cmd.loop_end,
             step: ((cmd.step_hi as u64) << 32) | cmd.step_lo as u64,
             flags: cmd.flags ^ ((p.flags & crate::bank::RP_FILTER) << 16),
+            glide: cmd.note_id_hi & crate::voice::GLIDE_HI_MASK,
+            env_sched: [0; 6],
             env: [
                 p.attack_rate.to_bits(),
                 p.attack_end.to_bits(),
@@ -75,6 +81,8 @@ impl WaveKey {
 pub struct FilterKey {
     pub on: bool,
     pub coef: [u32; 4],
+    /// A moving filter, keyed by its resting cutoff, resonance and reach in \[9\]
+    pub moving: bool,
 }
 
 impl FilterKey {
@@ -82,25 +90,31 @@ impl FilterKey {
         let on = p.flags & crate::bank::RP_FILTER != 0;
         Self {
             on,
-            // [7]
+            // [10]
             coef: if on {
                 [p.b0.to_bits(), p.b1.to_bits(), p.a1.to_bits(), p.a2.to_bits()]
             } else {
                 [0; 4]
             },
+            moving: false,
         }
+    }
+
+    /// A filter that follows its channel's CC74 and CC71, by its resting \[11\]
+    pub fn moving(rest: [f32; 3]) -> Self {
+        Self { on: true, coef: [rest[0].to_bits(), rest[1].to_bits(), rest[2].to_bits(), 0], moving: true }
     }
 
     /// The key of what `bus_filter` returned.
     pub fn of(coef: Option<[f32; 4]>) -> Self {
-        Self { on: coef.is_some(), coef: coef.map_or([0; 4], |c| c.map(f32::to_bits)) }
+        Self { on: coef.is_some(), coef: coef.map_or([0; 4], |c| c.map(f32::to_bits)), moving: false }
     }
 }
 
 /// How finely a snapped filter keeps its resonance, in centibels.
 const Q_GRID_CB: f64 = 10.0;
 
-/// The biquad the per-key render runs a region's bus through, `None` with its \[8\]
+/// The biquad the per-key render runs a region's bus through, `None` with its \[12\]
 pub fn bus_filter(p: &crate::bank::RegionParams, cents: f64) -> Option<[f32; 4]> {
     (p.flags & crate::bank::RP_FILTER != 0).then(|| {
         let c = [p.b0, p.b1, p.a1, p.a2];
@@ -112,7 +126,18 @@ pub fn bus_filter(p: &crate::bank::RegionParams, cents: f64) -> Option<[f32; 4]>
     })
 }
 
-/// `c` with its cutoff on a `cents` grid of `log2(w)`, its resonance on \[9\]
+/// A moving filter's resting `[cutoff cents, resonance cB, reach]` on the \[13\]
+pub fn snap_rest(rest: [f32; 3], cents: f64, sr: f64) -> [f32; 3] {
+    if cents <= 0.0 {
+        return rest;
+    }
+    let step = cents / 1200.0;
+    let lw = (std::f64::consts::TAU * crate::bank::cents_to_hz(rest[0]) as f64 / sr).log2();
+    let fc = rest[0] as f64 + ((lw / step).round() * step - lw) * 1200.0;
+    [fc as f32, ((rest[1] as f64 / Q_GRID_CB).round() * Q_GRID_CB) as f32, rest[2]]
+}
+
+/// `c` with its cutoff on a `cents` grid of `log2(w)`, its resonance on \[14\]
 fn snap_lowpass(c: [f32; 4], cents: f64) -> [f32; 4] {
     let [b0, b1, a1, a2] = c.map(f64::from);
     // `1 + a2 = 2 / a0`, and `1 - cos w` is what stays accurate at low cutoffs.
@@ -140,7 +165,7 @@ pub struct EntryKey {
     pub release: u16,
 }
 
-/// Interns keys into dense ids, in first-seen order. \[10\]
+/// Interns keys into dense ids, in first-seen order. \[15\]
 #[derive(Debug)]
 pub struct Table<K> {
     map: HashMap<K, u32>,
@@ -193,7 +218,7 @@ impl EntryTable {
         Self::default()
     }
 
-    /// The id for `key`, assigning a new one if this is the first sighting. \[11\]
+    /// The id for `key`, assigning a new one if this is the first sighting. \[16\]
     pub fn intern(&mut self, key: EntryKey) -> u32 {
         if let Some(&id) = self.map.get(&key) {
             return id;
@@ -221,35 +246,35 @@ impl EntryTable {
     }
 }
 
-/// How a note's duration becomes a release bucket and a gain. \[12\]
+/// How a note's duration becomes a release bucket and a gain. \[17\]
 #[derive(Clone, Copy, Debug)]
 pub struct ReleaseBuckets {
     pub width: u32,
 }
 
 impl ReleaseBuckets {
-    /// From a release tail in seconds and the count section 3b's dynamic-range \[13\]
+    /// From a release tail in seconds and the count section 3b's dynamic-range \[18\]
     pub fn from_tail(tail_secs: f64, rate: u32, buckets: u32) -> Self {
         let width = (tail_secs * rate as f64 / buckets.max(1) as f64).round() as u32;
         Self { width: width.max(1) }
     }
 
-    /// The bucket a note of duration `d` frames belongs to, and that bucket's \[14\]
+    /// The bucket a note of duration `d` frames belongs to, and that bucket's \[19\]
     pub fn bucket(&self, d: u32) -> (u16, u32) {
         let j = d / self.width;
         (j.min(u16::MAX as u32) as u16, j * self.width)
     }
 
-    /// The same, with the reference point held back to where the region's \[15\]
+    /// The same, with the reference point held back to where the region's \[20\]
     pub fn reference(&self, d: u32, flat_from: u32) -> (u16, u32) {
         let (j, dj) = self.bucket(d);
         (j, dj.max(flat_from))
     }
 
-    /// Section 3b's collapse: `env(D) / env(Dj) * r^(Dj - D)`. \[16\]
+    /// Section 3b's collapse: `env(D) / env(Dj) * r^(Dj - D)`. \[21\]
     pub fn gain(&self, release_coef: f64, dj: u32, d: u32, env_ratio: f32) -> f32 {
         if release_coef <= 0.0 {
-            // [17]
+            // [22]
             return env_ratio;
         }
         let e = dj as i64 - d as i64;
@@ -257,17 +282,17 @@ impl ReleaseBuckets {
     }
 }
 
-/// One note, already resolved to an entry and a filter bus. \[18\]
+/// One note, already resolved to an entry and a filter bus. \[23\]
 #[derive(Clone, Copy, Debug)]
 pub struct PlannedNote {
     pub entry: u32,
-    /// Frame of the note-on **within its step**, not an absolute frame. \[19\]
+    /// Frame of the note-on **within its step**, not an absolute frame. \[24\]
     pub start_rel: u16,
-    /// Which filter this note's velocity selected. Its two output buses are \[20\]
+    /// Which filter this note's velocity selected. Its two output buses are \[25\]
     pub filter: u16,
     /// Left and right gain, including the pan and the section 3b scalar.
     pub gain: [f32; 2],
-    /// Identical notes this impulse stands for (THE PLAN, Phase 1: per run, not \[21\]
+    /// Identical notes this impulse stands for (THE PLAN, Phase 1: per run, not \[26\]
     pub weight: u16,
 }
 
@@ -282,7 +307,7 @@ pub struct BlockPlan {
     pub impulses: Vec<Impulse>,
 }
 
-/// A planned note with its sort key built, which is what `rebuild` sorts. \[22\]
+/// A planned note with its sort key built, which is what `rebuild` sorts. \[27\]
 #[derive(Clone, Copy, Debug)]
 struct Keyed {
     key: u64,
@@ -299,7 +324,7 @@ struct FilterRun {
     hi: usize,
 }
 
-/// One bus that has something on it: which run and channel, and how many rows \[23\]
+/// One bus that has something on it: which run and channel, and how many rows \[28\]
 #[derive(Clone, Copy, Debug)]
 struct Stream {
     run: usize,
@@ -315,7 +340,7 @@ struct Tally {
     imps: u32,
 }
 
-/// Buffers `BlockPlan::rebuild` reuses from one step to the next. \[24\]
+/// Buffers `BlockPlan::rebuild` reuses from one step to the next. \[29\]
 #[derive(Default)]
 pub struct PlanScratch {
     keyed: Vec<Keyed>,
@@ -324,7 +349,7 @@ pub struct PlanScratch {
     streams: Vec<Stream>,
 }
 
-/// What the caller knows about the largest values in a step without looking: \[25\]
+/// What the caller knows about the largest values in a step without looking: \[30\]
 #[derive(Clone, Copy, Debug)]
 pub struct PlanBounds {
     pub max_entry: u32,
@@ -332,7 +357,7 @@ pub struct PlanBounds {
 }
 
 impl PlanBounds {
-    /// The tightest bounds for these notes, by looking. For callers that are not \[26\]
+    /// The tightest bounds for these notes, by looking. For callers that are not \[31\]
     pub fn of(notes: &[PlannedNote], depth: impl Fn(u32) -> u32) -> Self {
         let mut b = Self { max_entry: 0, max_depth: 0 };
         for n in notes {
@@ -343,14 +368,14 @@ impl PlanBounds {
     }
 }
 
-/// Key for a note that has nothing to play, and for a note that is out of \[27\]
+/// Key for a note that has nothing to play, and for a note that is out of \[32\]
 const DROPPED: u64 = u64::MAX;
 const INVALID: u64 = u64::MAX - 1;
 
-/// Bit widths for the packed sort key. `None` when they do not fit in 62 bits, \[28\]
+/// Bit widths for the packed sort key. `None` when they do not fit in 62 bits, \[33\]
 #[derive(Clone, Copy, Debug)]
 struct KeyBits {
-    /// Left-shift of each field. Frame is the lowest, then the entry, then the \[29\]
+    /// Left-shift of each field. Frame is the lowest, then the entry, then the \[34\]
     entry: u32,
     depth: u32,
     filter: u32,
@@ -364,7 +389,7 @@ impl KeyBits {
         let bits = |v: u32| u32::BITS - v.leading_zeros();
         let (rel_bits, entry_bits, depth_bits, filter_bits) =
             (bits(max_rel), bits(max_entry), bits(max_depth), bits(max_filter));
-        // [30]
+        // [35]
         if rel_bits + entry_bits + depth_bits + filter_bits > 62 {
             return None;
         }
@@ -380,7 +405,7 @@ impl KeyBits {
 }
 
 impl BlockPlan {
-    /// Assemble the notes starting in `[block_start, block_start + frames)`. \[31\]
+    /// Assemble the notes starting in `[block_start, block_start + frames)`. \[36\]
     pub fn build(
         notes: &[PlannedNote],
         block_start: u64,
@@ -394,7 +419,7 @@ impl BlockPlan {
         plan
     }
 
-    /// [`Self::build`] into `self`, reusing its buffers and `scratch`'s. \[32\]
+    /// [`Self::build`] into `self`, reusing its buffers and `scratch`'s. \[37\]
     #[allow(clippy::too_many_arguments)]
     pub fn rebuild(
         &mut self,
@@ -406,7 +431,7 @@ impl BlockPlan {
         bounds: PlanBounds,
         depth: impl Fn(u32) -> u32 + Sync,
     ) {
-        // [33]
+        // [38]
         debug_assert!(
             block_start.is_multiple_of(frames as u64),
             "a step starts at a multiple of the partition"
@@ -419,7 +444,7 @@ impl BlockPlan {
             return;
         }
 
-        // [34]
+        // [39]
         let max_filter = (buses.saturating_sub(1) / 2) as u32;
         let Some(kb) =
             KeyBits::new(frames.saturating_sub(1), bounds.max_entry, bounds.max_depth, max_filter)
@@ -428,7 +453,7 @@ impl BlockPlan {
             return;
         };
 
-        // [35]
+        // [40]
         let keyed = &mut scratch.keyed;
         keyed.clear();
         keyed.par_extend(notes.par_iter().map(|n| {
@@ -452,7 +477,7 @@ impl BlockPlan {
                 | n.start_rel as u64;
             Keyed { key, gain, weight }
         }));
-        // [36]
+        // [41]
         keyed.par_sort_unstable_by_key(|k| k.key);
         let kept = keyed.partition_point(|k| k.key < INVALID);
         if keyed.get(kept).is_some_and(|k| k.key == INVALID) {
@@ -476,7 +501,7 @@ impl BlockPlan {
             lo = hi;
         }
 
-        // [37]
+        // [42]
         let stream = |run: &FilterRun, ch: usize| {
             keyed[run.lo..run.hi]
                 .iter()
@@ -498,7 +523,7 @@ impl BlockPlan {
             t
         }));
 
-        // [38]
+        // [43]
         let streams = &mut scratch.streams;
         streams.clear();
         let (mut rows, mut imps) = (0usize, 0usize);
@@ -520,7 +545,7 @@ impl BlockPlan {
             self.bus_range[bus * 2 + 1] = rows as u32;
         }
 
-        // [39]
+        // [44]
         let zero = Impulse::new(0, 0, 0.0);
         self.fired.resize(rows, 0);
         self.impulses.par_extend((0..imps).into_par_iter().map(|_| zero));
@@ -562,14 +587,14 @@ impl BlockPlan {
         );
     }
 
-    /// `rebuild` for a step whose values do not pack into a `u64`, or go past \[40\]
+    /// `rebuild` for a step whose values do not pack into a `u64`, or go past \[45\]
     fn rebuild_wide(
         &mut self,
         notes: &[PlannedNote],
         buses: usize,
         depth: impl Fn(u32) -> u32 + Sync,
     ) {
-        // [41]
+        // [46]
         let mut flat: Vec<(u32, u32, u32, u32, f32, u32)> = notes
             .par_iter()
             .flat_map_iter(|n| {
@@ -650,11 +675,11 @@ mod tests {
     #[test]
     fn a_snapped_cutoff_stays_within_half_a_step() {
         for cents in [200.0f64, 400.0, 800.0] {
-            // [42]
+            // [47]
             for fc in sweep().filter(|&fc| fc < 0.1) {
                 let c = lowpass(fc, 0.0);
                 let s = snap_lowpass(c, cents);
-                // [43]
+                // [48]
                 let w = std::f64::consts::TAU * fc as f64;
                 assert!((gain_db(s, w / 10.0) - gain_db(c, w / 10.0)).abs() < 0.2, "{cents} cents at {fc}: passband");
                 let past = w * 3.0;
@@ -710,7 +735,7 @@ mod tests {
             .collect()
     }
 
-    /// The plan written the plain way, one bus at a time: no packing, no \[44\]
+    /// The plan written the plain way, one bus at a time: no packing, no \[49\]
     fn oracle(notes: &[PlannedNote], buses: usize, depth: &dyn Fn(u32) -> u32) -> Plain {
         let (mut fired, mut range, mut imps) = (Vec::new(), vec![0u32; buses * 2], Vec::new());
         for bus in 0..buses {
@@ -756,7 +781,7 @@ mod tests {
     #[test]
     fn the_packed_sort_matches_the_plain_construction() {
         let mut rng = Lcg(3);
-        // [45]
+        // [50]
         let mut scratch = PlanScratch::default();
         let mut plan = BlockPlan::default();
         for (n, filters, entries, buses) in [
@@ -777,7 +802,7 @@ mod tests {
         }
     }
 
-    /// Fields too wide to pack into 63 bits go to the unpacked sort, which has \[46\]
+    /// Fields too wide to pack into 63 bits go to the unpacked sort, which has \[51\]
     #[test]
     fn a_step_too_wide_to_pack_takes_the_unpacked_sort_and_agrees() {
         let mut rng = Lcg(5);
@@ -794,7 +819,7 @@ mod tests {
         check(&BlockPlan::build(&list, 0, 512, 8, depth), &want, "unpacked");
     }
 
-    /// The bounds are only a speed: a note past them sends the step to the \[47\]
+    /// The bounds are only a speed: a note past them sends the step to the \[52\]
     #[test]
     fn a_note_past_the_bounds_gives_the_same_plan() {
         let mut rng = Lcg(13);

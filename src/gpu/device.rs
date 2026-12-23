@@ -17,7 +17,6 @@ pub(crate) fn parse_backends(name: &str) -> Option<wgpu::Backends> {
         "vulkan" | "vk" => Some(wgpu::Backends::VULKAN),
         "dx12" | "d3d12" => Some(wgpu::Backends::DX12),
         "metal" => Some(wgpu::Backends::METAL),
-        "gl" | "opengl" => Some(wgpu::Backends::GL),
         "all" => Some(wgpu::Backends::all()),
         _ => None,
     }
@@ -32,7 +31,7 @@ fn dx12_compiler() -> wgpu::Dx12Compiler {
     }
 }
 
-/// Discrete first, then integrated. Within a tier, prefer Vulkan over DX12 \[3\]
+/// Discrete first, then integrated. Within a tier, prefer Vulkan over DX12: the \[3\]
 fn rank(device_type: wgpu::DeviceType, backend: wgpu::Backend) -> (u8, u8) {
     let t = match device_type {
         wgpu::DeviceType::DiscreteGpu => 0,
@@ -149,7 +148,6 @@ fn backend_word(b: wgpu::Backend) -> &'static str {
     match b {
         wgpu::Backend::Vulkan => "vulkan",
         wgpu::Backend::Dx12 => "dx12",
-        wgpu::Backend::Gl => "gl",
         wgpu::Backend::Metal => "metal",
         _ => "all",
     }
@@ -273,8 +271,8 @@ pub fn pick_adapter(cfg: &Config) -> Result<wgpu::Adapter> {
 
     candidates.into_iter().next().ok_or_else(|| {
         anyhow::anyhow!(
-            "no usable gpu found. wgpu saw no non-software adapter; \
-             install or enable a graphics driver, or render with --backend cpu"
+            "no usable gpu found. Kestrel needs a GPU with a Vulkan, DX12 or Metal driver; \
+             install or update the graphics driver, or render with --backend cpu"
         )
     })
 }
@@ -414,7 +412,7 @@ pub fn bind(
 
 /// The names of `backends`, as `--gpu-backend` spells them, for a message.
 pub(crate) fn backend_names(backends: wgpu::Backends) -> String {
-    [wgpu::Backend::Vulkan, wgpu::Backend::Metal, wgpu::Backend::Dx12, wgpu::Backend::Gl]
+    [wgpu::Backend::Vulkan, wgpu::Backend::Metal, wgpu::Backend::Dx12]
         .into_iter()
         .filter(|b| backends.contains(wgpu::Backends::from(*b)))
         .map(backend_word)
@@ -631,7 +629,7 @@ mod tests {
         }
     }
 
-    /// A user's adapters, as their machine report listed them (2026-10-23). A \[31\]
+    /// A user's adapters, as their machine report listed them (2026-10-23) but for \[31\]
     #[test]
     fn a_render_opens_the_backend_of_the_adapter_it_lands_on() {
         use wgpu::{Backend, DeviceType};
@@ -641,7 +639,6 @@ mod tests {
             listed("AMD Radeon 780M Graphics", Backend::Dx12, DeviceType::IntegratedGpu),
             listed("Example Discrete GPU", Backend::Dx12, DeviceType::DiscreteGpu),
             listed("Microsoft Basic Render Driver", Backend::Dx12, DeviceType::Cpu),
-            listed("AMD Radeon 780M Graphics", Backend::Gl, DeviceType::Other),
         ];
         found.sort_by_key(|i| rank(i.device_type, i.backend));
         let pick = |backends, want| default_of(&found, backends, want).map(|i| (found[i].name.as_str(), found[i].backend));
@@ -649,7 +646,6 @@ mod tests {
         assert_eq!(pick(all, None), Some(("Example Discrete GPU", Backend::Vulkan)));
         assert_eq!(pick(all - wgpu::Backends::VULKAN, None), Some(("Example Discrete GPU", Backend::Dx12)));
         assert_eq!(pick(all, Some("780m")), Some(("AMD Radeon 780M Graphics", Backend::Vulkan)));
-        assert_eq!(pick(wgpu::Backends::GL, None), Some(("AMD Radeon 780M Graphics", Backend::Gl)));
         // Never the software renderer, and nothing for a name nobody has.
         assert_eq!(pick(wgpu::Backends::DX12, Some("basic render")), None);
         assert_eq!(pick(all, Some("radeon rx")), None);

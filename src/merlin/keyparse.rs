@@ -6,6 +6,7 @@
 
 use crate::bank::Bank;
 use crate::config::Config;
+use crate::merlin::keyrec::Strike;
 use crate::merlin::keystore::Ev;
 use crate::midi::{Division, Event, SmfHeader, TempoClock, TrackReader};
 use anyhow::{bail, Result};
@@ -133,15 +134,186 @@ const CTL_READ: usize = 1 << 16;
 pub struct Warp {
     /// Each stretch of one pitch: its first frame, `tau` there, `tau` a frame.
     at: Vec<(u64, f64, f64)>,
+    gain: Option<Arc<GainCurve>>,
 }
 
 impl Default for Warp {
     fn default() -> Self {
-        Self { at: vec![(0, 0.0, 1.0)] }
+        Self { at: vec![(0, 0.0, 1.0)], gain: None }
+    }
+}
+
+/// A channel's gain along the song, ramped a gate tile at a time as the \[6\]
+#[derive(Clone, Debug)]
+pub struct GainCurve {
+    /// The gate tile, in frames.
+    tile: u64,
+    /// Row `k` onwards is `[l, r]`: each change, by tile, in order. The first \[7\]
+    rows: Vec<(u64, [f32; 2])>,
+    /// The frame of every change, in order: what decides which notes it \[8\]
+    frames: Vec<u64>,
+}
+
+impl GainCurve {
+    fn new(tile: u64, at_rest: [f32; 2]) -> Self {
+        Self { tile: tile.max(1), rows: vec![(0, at_rest)], frames: Vec::new() }
+    }
+
+    /// From frame `frame` on, the channel's gain is `g`, which differs from \[9\]
+    fn change(&mut self, frame: u64, g: [f32; 2]) {
+        if self.frames.last() != Some(&frame) {
+            self.frames.push(frame);
+        }
+        // [10]
+        let k = (frame / self.tile).saturating_sub(1);
+        let last = self.rows.last_mut().expect("a first row");
+        if last.0 == k {
+            last.1 = g;
+            // Back to what the row before said: no change at all.
+            let n = self.rows.len();
+            if n > 1 && self.rows[n - 2].1.map(f32::to_bits) == g.map(f32::to_bits) {
+                self.rows.pop();
+            }
+        } else if last.1.map(f32::to_bits) != g.map(f32::to_bits) {
+            self.rows.push((k, g));
+        }
+    }
+
+    /// Whether it ever moves. A change folded into row 0 still counts: it \[11\]
+    pub fn moves_at_all(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
+    /// Whether `other` is the same gain at every frame, to the bit: two \[12\]
+    pub fn same(&self, other: &GainCurve) -> bool {
+        self.tile == other.tile && self.rows.len() == other.rows.len() && self.rows.iter().zip(&other.rows).all(|(a, b)| a.0 == b.0 && a.1.map(f32::to_bits) == b.1.map(f32::to_bits))
+    }
+
+    /// Whether the gain changes after frame `a`, up to frame `b`: a note \[13\]
+    pub fn moves(&self, a: u64, b: u64) -> bool {
+        let i = self.frames.partition_point(|&f| f <= a);
+        self.frames.get(i).is_some_and(|&f| f <= b)
+    }
+
+    /// Every row from tile 0 to the last change, for the device's mix.
+    pub fn dense(&self) -> Vec<[f32; 2]> {
+        let last = self.rows.last().map_or(0, |r| r.0);
+        let mut out = Vec::with_capacity(last as usize + 1);
+        for w in self.rows.windows(2) {
+            out.extend(std::iter::repeat_n(w[0].1, (w[1].0 - w[0].0) as usize));
+        }
+        out.push(self.rows.last().expect("a first row").1);
+        out
+    }
+
+    fn row(&self, k: u64) -> [f32; 2] {
+        self.rows[self.rows.partition_point(|r| r.0 <= k) - 1].1
+    }
+
+    /// The gain at frame `f` and what it adds a frame, for the rest of `f`'s \[14\]
+    fn at(&self, f: u64) -> ([f32; 2], [f32; 2]) {
+        let k = f / self.tile;
+        let (a, b) = (self.row(k.saturating_sub(1)), self.row(k));
+        if a.map(f32::to_bits) == b.map(f32::to_bits) {
+            return (a, [0.0; 2]);
+        }
+        let inv = 1.0 / self.tile as f32;
+        let d = [(b[0] - a[0]) * inv, (b[1] - a[1]) * inv];
+        let i = (f - k * self.tile) as f32;
+        ([a[0] + d[0] * i, a[1] + d[1] * i], d)
+    }
+
+    /// The first frame after `f` where the gain stops or starts moving.
+    fn next_edge(&self, f: u64) -> u64 {
+        let k = f / self.tile;
+        // [15]
+        let ramps = |k: u64| self.row(k.saturating_sub(1)).map(f32::to_bits) != self.row(k).map(f32::to_bits);
+        if ramps(k) {
+            return (k + 1) * self.tile;
+        }
+        let i = self.rows.partition_point(|r| r.0 <= k);
+        self.rows.get(i).map_or(u64::MAX, |r| r.0 * self.tile)
+    }
+}
+
+/// A channel's LFOs as `Driver::apply_modulation` lays them over it: one \[16\]
+#[derive(Clone, Debug)]
+pub struct Lfo {
+    tile: u64,
+    tile_seconds: f64,
+    /// The last frame worth a value: past the stream's end by what a tail may \[17\]
+    end: u64,
+    /// Each change of the controls: its frame, vibrato in cents, tremolo \[18\]
+    at: Vec<(u64, f64, f64, f64)>,
+}
+
+impl Lfo {
+    /// Whether the vibrato is ever up.
+    pub fn vibrato(&self) -> bool {
+        self.at.iter().any(|a| a.1 > 0.0)
+    }
+
+    /// Whether the tremolo is ever up.
+    pub fn tremolo(&self) -> bool {
+        self.at.iter().any(|a| a.2 > 0.0)
+    }
+
+    /// Every tile `k` to the end: `(k, vibrato cents, tremolo depth, sin of \[19\]
+    pub fn tiles(&self) -> impl Iterator<Item = (u64, f64, f64, f64)> + '_ {
+        let (mut phase, mut i) = (0f64, 0usize);
+        (0..=self.end / self.tile).map(move |k| {
+            let at = k * self.tile;
+            while i + 1 < self.at.len() && self.at[i + 1].0 <= at {
+                i += 1;
+            }
+            let (_, vib, trem, rate) = self.at[i];
+            let s = (phase * std::f64::consts::TAU).sin();
+            phase = (phase + rate * self.tile_seconds).fract();
+            (k, vib, trem, s)
+        })
+    }
+}
+
+impl GainCurve {
+    /// The tremolo of `lfo` multiplied in: the gain at each knot (frame `j * \[20\]
+    fn tremolo(&mut self, lfo: &Lfo) {
+        let mut rows: Vec<(u64, [f32; 2])> = Vec::new();
+        let mut frames: Vec<u64> = Vec::new();
+        let push = |rows: &mut Vec<(u64, [f32; 2])>, m: u64, g: [f32; 2]| {
+            if rows.last().is_none_or(|r| r.1.map(f32::to_bits) != g.map(f32::to_bits)) {
+                rows.push((m, g));
+            }
+        };
+        // Row m is the knot at frame (m + 1) * tile, and row 0 the start.
+        for (j, _, trem, s) in lfo.tiles().skip(1) {
+            let m = j - 1;
+            let f = if trem > 0.0 { (1.0 - trem + trem * s) as f32 } else { 1.0 };
+            let g = self.row(m);
+            push(&mut rows, m, [g[0] * f, g[1] * f]);
+            if trem > 0.0 {
+                frames.push(j * self.tile);
+            }
+        }
+        // Rows past the LFO's end are the curve's own.
+        let last = rows.last().map_or(0, |r| r.0);
+        let tail: Vec<(u64, [f32; 2])> = self.rows.iter().filter(|r| r.0 > last).copied().collect();
+        for (k, g) in tail {
+            push(&mut rows, k, g);
+        }
+        frames.extend_from_slice(&self.frames);
+        frames.sort_unstable();
+        frames.dedup();
+        self.rows = rows;
+        self.frames = frames;
     }
 }
 
 impl Warp {
+    /// This clock, reading back a pass at unity channel gain under `gain`.
+    pub fn with_gain(&self, gain: Arc<GainCurve>) -> Self {
+        Self { at: self.at.clone(), gain: Some(gain) }
+    }
+
     /// From `frame` on the pitch is `ratio`. Frames arrive in order.
     fn change(&mut self, frame: u64, ratio: f64) {
         let &(f0, t0, r0) = self.at.last().expect("a first stretch");
@@ -157,6 +329,11 @@ impl Warp {
         self.at.len() > 1
     }
 
+    /// Whether `other` keeps the same time at every frame, to the bit.
+    pub fn same_clock(&self, other: &Warp) -> bool {
+        self.at.len() == other.at.len() && self.at.iter().zip(&other.at).all(|(a, b)| a.0 == b.0 && a.1.to_bits() == b.1.to_bits() && a.2.to_bits() == b.2.to_bits())
+    }
+
     fn stretch(&self, f: u64) -> usize {
         self.at.partition_point(|s| s.0 <= f) - 1
     }
@@ -165,6 +342,11 @@ impl Warp {
     pub fn tau(&self, f: u64) -> f64 {
         let (f0, t0, r) = self.at[self.stretch(f)];
         t0 + (f - f0) as f64 * r
+    }
+
+    /// `tau` a frame at frame `f`: the pitch there, as a ratio.
+    pub fn rate(&self, f: u64) -> f64 {
+        self.at[self.stretch(f)].2
     }
 
     /// The frame at `tau`, not rounded.
@@ -178,21 +360,182 @@ impl Warp {
         self.stretch(a) != self.stretch(b)
     }
 
-    /// The song's frames `[lo, hi)` as runs of at most `most`, none across a \[6\]
-    pub fn runs(&self, lo: u64, hi: u64, most: u64) -> Vec<[u32; 5]> {
+    /// The song's frames `[lo, hi)` as runs of at most `most`, none across a \[21\]
+    pub fn runs(&self, lo: u64, hi: u64, most: u64) -> Vec<[u32; 9]> {
         let mut out = Vec::new();
         let mut f = lo;
         while f < hi {
             let i = self.stretch(f);
             let (f0, t0, r) = self.at[i];
-            let stop = self.at.get(i + 1).map_or(u64::MAX, |s| s.0);
+            let mut stop = self.at.get(i + 1).map_or(u64::MAX, |s| s.0);
+            let (g, d) = match &self.gain {
+                Some(c) => {
+                    stop = stop.min(c.next_edge(f));
+                    c.at(f)
+                }
+                None => ([1.0; 2], [0.0; 2]),
+            };
             let n = most.min(stop - f).min(hi - f);
             let t = t0 + (f - f0) as f64 * r;
             let whole = t.floor();
-            out.push([f as u32, whole as u32, ((t - whole) as f32).to_bits(), (r as f32).to_bits(), n as u32]);
+            let b = |x: f32| x.to_bits();
+            out.push([f as u32, whole as u32, b((t - whole) as f32), b(r as f32), n as u32, b(g[0]), b(g[1]), b(d[0]), b(d[1])]);
             f += n;
         }
         out
+    }
+}
+
+/// Every note-on that glides (`Config::merlin_km_porta`), by where it is in the \[22\]
+#[derive(Default)]
+pub struct Glides {
+    at: Vec<(Place, u16, u32, u16)>,
+}
+
+/// `Driver`'s `glide_pack`: the key glided from less the note's own in the low \[23\]
+pub fn glide_pack(semitones: i32, cc5: u8) -> u16 {
+    (semitones as i8 as u8 as u16) | ((cc5 as u16 & 0x7F) << 8)
+}
+
+/// `glide_pack` undone: `(semitones, cc5)`.
+pub fn glide_unpack(g: u16) -> (i32, u8) {
+    (g as u8 as i8 as i32, (g >> 8) as u8)
+}
+
+/// One event the glide scan walks: its place, and its order in its track.
+#[derive(Clone, Copy)]
+enum GlideEv {
+    Note { ch: u8, key: u8 },
+    Cc { ch: u8, num: u8, val: u8 },
+    Reset { ch: u8 },
+}
+
+impl Glides {
+    pub fn is_empty(&self) -> bool {
+        self.at.is_empty()
+    }
+
+    /// Note-ons that glide.
+    pub fn len(&self) -> usize {
+        self.at.len()
+    }
+
+    /// The glide of the `occ`th note-on of `slot` at `at`, 0 for none.
+    fn get(&self, at: Place, slot: u16, occ: u32) -> u16 {
+        self.at.binary_search_by(|e| (e.0, e.1, e.2).cmp(&(at, slot, occ))).map_or(0, |i| self.at[i].3)
+    }
+
+    /// The scan: only when some channel turns CC65 on or names a CC84 key and \[24\]
+    fn scan(path: &Path, header: &SmfHeader, window: usize, marks: &[CtlEv], cfg: &Config, watch: Option<&dyn Watch>) -> Result<Self> {
+        let (mut asks, mut speed) = ([false; CHANNELS], [false; CHANNELS]);
+        for m in marks {
+            if let Ctl::Chan(Event::Cc { ch, num, val }) = m.ctl {
+                match num {
+                    65 if val >= 64 => asks[ch as usize] = true,
+                    84 if val != 0 => asks[ch as usize] = true,
+                    5 if val != 0 => speed[ch as usize] = true,
+                    _ => {}
+                }
+            }
+        }
+        let need: Vec<bool> = (0..CHANNELS).map(|c| asks[c] && speed[c]).collect();
+        if !need.iter().any(|&n| n) {
+            return Ok(Self::default());
+        }
+        let t = std::time::Instant::now();
+        let every = cfg.merlin_told_events.max(1);
+        let per: Vec<Vec<(Place, u64, GlideEv)>> = header
+            .tracks
+            .par_iter()
+            .enumerate()
+            .map(|(track, &(off, len))| -> Result<_> {
+                let mut r = TrackReader::open(path, off, len, window)?;
+                let (mut seq, mut ord) = (0u64, 0u64);
+                let mut out = Vec::new();
+                let mut scanned = 0u32;
+                if watch.is_some_and(|w| w.stopped()) {
+                    return Err(crate::merlin::progress::Cancelled.into());
+                }
+                while let Some(ev) = r.next_event() {
+                    scanned += 1;
+                    if scanned >= every {
+                        scanned = 0;
+                        if let Some(w) = watch {
+                            w.extracted();
+                            if w.stopped() {
+                                return Err(crate::merlin::progress::Cancelled.into());
+                            }
+                        }
+                    }
+                    let at = Place { tick: r.tick, track: track as u32, seq };
+                    let g = match ev {
+                        Event::NoteOn { ch, key, vel } if vel > 0 => need[ch as usize].then_some(GlideEv::Note { ch, key: key & 127 }),
+                        Event::NoteOn { .. } | Event::NoteOff { .. } => None,
+                        _ => {
+                            let g = match ctl_of(&ev) {
+                                Some((ch, Ctl::Reset)) if need[ch as usize] => Some(GlideEv::Reset { ch }),
+                                Some((_, Ctl::Chan(Event::Cc { ch, num: num @ (5 | 65 | 84), val }))) if need[ch as usize] => Some(GlideEv::Cc { ch, num, val }),
+                                _ => None,
+                            };
+                            // A controller's place, as the pre-pass counts them.
+                            if ctl_of(&ev).is_some() {
+                                seq += 1;
+                            }
+                            g
+                        }
+                    };
+                    if let Some(g) = g {
+                        out.push((at, ord, g));
+                        ord += 1;
+                    }
+                }
+                Ok(out)
+            })
+            .collect::<Result<_>>()?;
+        let mut evs: Vec<(Place, u64, GlideEv)> = per.into_iter().flatten().collect();
+        evs.par_sort_unstable_by_key(|e| (e.0.tick, e.0.track, e.1));
+        let glide = crate::porta::Glide::new(cfg);
+        let (mut on, mut time, mut name, mut last) = ([false; CHANNELS], [0u8; CHANNELS], [0u8; CHANNELS], [u8::MAX; CHANNELS]);
+        let mut at: Vec<(Place, u16, u32, u16)> = Vec::new();
+        // Each slot's note-ons so far at the current place.
+        let mut here: (Place, rustc_hash::FxHashMap<u16, u32>) = (Place { tick: u64::MAX, track: 0, seq: 0 }, Default::default());
+        for (p, _, e) in evs {
+            match e {
+                GlideEv::Cc { ch, num, val } => match num {
+                    5 => time[ch as usize] = val,
+                    65 => on[ch as usize] = val >= 64,
+                    _ => name[ch as usize] = val,
+                },
+                GlideEv::Reset { ch } => on[ch as usize] = false,
+                GlideEv::Note { ch, key } => {
+                    let c = ch as usize;
+                    let slot = (c * KEYS + key as usize) as u16;
+                    if here.0 != p {
+                        here.0 = p;
+                        here.1.clear();
+                    }
+                    let occ = here.1.entry(slot).or_insert(0);
+                    let n = *occ;
+                    *occ += 1;
+                    let from = if name[c] != 0 {
+                        name[c]
+                    } else if on[c] {
+                        last[c]
+                    } else {
+                        u8::MAX
+                    };
+                    name[c] = 0;
+                    last[c] = key;
+                    if from != u8::MAX && glide.frames(from as i32 - key as i32, time[c]) > glide.lead as u64 {
+                        at.push((p, slot, n, glide_pack(from as i32 - key as i32, time[c])));
+                    }
+                }
+            }
+        }
+        // [25]
+        at.sort_unstable_by_key(|e| (e.0, e.1, e.2));
+        log::info!("merlin key-major: {} note-ons glide (portamento), found in {:.2}s", at.len(), t.elapsed().as_secs_f64());
+        Ok(Self { at })
     }
 }
 
@@ -209,26 +552,41 @@ struct CtlDisk {
     runs: Vec<(u64, u64)>,
 }
 
-/// The scan's controllers: those in memory, and, past the budget and where \[7\]
+/// The scan's controllers: those in memory, and, past the budget and where \[26\]
 #[derive(Default)]
 struct CtlSink {
     held: Vec<CtlEv>,
     disk: Option<CtlDisk>,
     count: u64,
-    /// The tempo changes and CC120s, which always stay here: what placing a \[8\]
+    /// The tempo changes and CC120s, which always stay here: what placing a \[27\]
     marks: Vec<CtlEv>,
     pitch: bool,
+    /// With `gain`, what moves a channel's gain too.
+    gain: bool,
+    /// With `lfo`, the channel LFOs' controllers.
+    lfo: bool,
+    /// With `filter`, CC71 and CC74, which move every filter on a channel.
+    filter: bool,
+    /// With `porta`, CC5, CC65 and CC84, which say which channels glide.
+    porta: bool,
+    /// With `release`, CC72, which moves a release already falling.
+    release: bool,
+    /// With `envelope`, CC73 and CC75, which move an attack or decay under way.
+    envelope: bool,
 }
 
 impl CtlSink {
-    /// `evs` taken on. What is held past `budget` goes to a run; if it cannot, \[9\]
+    /// `evs` taken on. What is held past `budget` goes to a run; if it cannot, \[28\]
     fn add(&mut self, evs: &mut Vec<CtlEv>, budget: usize, dir: Option<&Path>) {
         self.count += evs.len() as u64;
-        let pitch = self.pitch;
+        let (pitch, gain, lfo, filter, porta, release, envelope) = (self.pitch, self.gain, self.lfo, self.filter, self.porta, self.release, self.envelope);
         self.marks.extend(evs.iter().filter(|c| match c.ctl {
             Ctl::Tempo(_) | Ctl::SoundOff => true,
-            Ctl::Reset | Ctl::Chan(Event::PitchBend { .. }) => pitch,
-            Ctl::Chan(Event::Cc { num, .. }) => pitch && matches!(num, 6 | 38 | 96..=101),
+            Ctl::Reset => pitch || gain || lfo,
+            Ctl::Chan(Event::PitchBend { .. }) => pitch,
+            Ctl::Chan(Event::Cc { num, .. }) => {
+                (pitch && matches!(num, 6 | 38 | 96..=101)) || (gain && matches!(num, 7 | 10 | 11 | 39 | 42 | 43 | 67)) || (lfo && matches!(num, 1 | 33 | 76 | 77 | 92)) || (filter && matches!(num, 71 | 74)) || (porta && matches!(num, 5 | 65 | 84)) || (release && num == 72) || (envelope && matches!(num, 73 | 75))
+            }
             _ => false,
         }));
         self.held.append(evs);
@@ -287,7 +645,7 @@ impl CtlRun {
     }
 }
 
-/// A pass's walk along the file's controllers in stream order, a window at a \[10\]
+/// A pass's walk along the file's controllers in stream order, a window at a \[29\]
 struct CtlWalk<'a> {
     mem: &'a [CtlEv],
     file: Option<&'a std::fs::File>,
@@ -344,17 +702,19 @@ type ReadBufs = Vec<Vec<Vec<NoteEv>>>;
 /// A window merged, per pairing, and the counting sort's bins.
 type MergeBufs = Vec<(Vec<NoteEv>, Vec<u32>)>;
 
-/// `Config::merlin_told_events`' default: events a track's worker reads before \[11\]
+/// `Config::merlin_told_events`' default: events a track's worker reads before \[30\]
 pub const TOLD_EVERY: u32 = 1 << 20;
 
-/// Who the pre-pass tells how it is getting on, and who can stop it. The \[12\]
+/// Who the pre-pass tells how it is getting on, and who can stop it. The \[31\]
 pub trait Watch: Send + Sync {
     /// The pre-pass begins over `bytes` of tracks.
     fn begin(&self, bytes: u64);
-    /// `bytes` more read and `notes` more note-ons counted, from any worker, at \[13\]
+    /// `bytes` more read and `notes` more note-ons counted, from any worker, at \[32\]
     fn tell(&self, bytes: u64, notes: u64) -> Result<()>;
-    /// Whether the render has been stopped, which the passes after this one \[14\]
+    /// Whether the render has been stopped, which the passes after this one \[33\]
     fn stopped(&self) -> bool;
+    /// An extraction window or a batch of input events on a reread. Neither \[34\]
+    fn extracted(&self) {}
 }
 
 impl Watch for crate::merlin::progress::MerlinProgress {
@@ -366,6 +726,12 @@ impl Watch for crate::merlin::progress::MerlinProgress {
         self.check()?;
         self.add_pre(bytes, notes);
         Ok(())
+    }
+
+    fn extracted(&self) {
+        if let Some(t) = self.telemetry() {
+            t.parser_steps.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     fn stopped(&self) -> bool {
@@ -383,9 +749,9 @@ pub struct Prepass {
     ctl_count: u64,
     /// Controllers per bucket, which a pass's windows are cut by too.
     ctl_counts: Vec<u32>,
-    /// Each channel's CC120s, as frames in stream order. A note leaves pairing \[15\]
+    /// Each channel's CC120s, as frames in stream order. A note leaves pairing \[35\]
     cuts: std::sync::Arc<Vec<Vec<u64>>>,
-    /// What placing each channel's pitch along the song needs, with \[16\]
+    /// What placing each channel's pitch along the song needs, with \[36\]
     marks: Vec<CtlEv>,
     clock: TempoClock,
     /// Every key's note events, when they could be filed.
@@ -393,12 +759,20 @@ pub struct Prepass {
     /// Note-ons per (bucket, key).
     counts: Vec<[u32; KEYS]>,
     bucket_ticks: u64,
-    /// The tick of the stream's last event that is not a tempo change, the \[17\]
+    /// The tick of the stream's last event that is not a tempo change, the \[37\]
     last_tick: Option<u64>,
-    /// A per-key render's progress and stop, which the pre-pass and the passes \[18\]
+    /// A per-key render's progress and stop, which the pre-pass and the passes \[38\]
     watch: Option<Arc<dyn Watch>>,
     /// Frames the song runs, by its last event and its tempo changes.
     song_frames: u64,
+    /// Every note-on that glides, with `Config::merlin_km_porta`.
+    glides: std::sync::Arc<Glides>,
+    /// Each channel's CC72 changes, `(frame, value)` in order, with \[39\]
+    releases: std::sync::Arc<Vec<Vec<(u64, u8)>>>,
+    /// Each channel's CC73/CC75 changes, `(frame, CC73, CC75)`, with \[40\]
+    envelopes: std::sync::Arc<Vec<Vec<(u64, u8, u8)>>>,
+    /// The tracks with note-offs and no note-on, in order (`ByTrack`).
+    offs_only: std::sync::Arc<Vec<u32>>,
     pub notes: u64,
     pub events: u64,
     pub secs: f64,
@@ -410,6 +784,7 @@ struct TrackScan {
     counts: Vec<[u32; KEYS]>,
     ctls: Vec<u32>,
     last_tick: Option<u64>,
+    offs_only: Vec<u32>,
     notes: u64,
     events: u64,
 }
@@ -429,6 +804,7 @@ impl TrackScan {
         for (t, &f) in big.ctls.iter_mut().zip(&small.ctls) {
             *t = t.saturating_add(f);
         }
+        big.offs_only.extend(small.offs_only);
         big.notes += small.notes;
         big.events += small.events;
         big.last_tick = match (big.last_tick, small.last_tick) {
@@ -461,12 +837,12 @@ impl Prepass {
         Self::scan_with(path, cfg, None, None, None)
     }
 
-    /// `scan`, and every note event filed by key in a temporary file in `dir`. \[19\]
+    /// `scan`, and every note event filed by key in a temporary file in `dir`. \[41\]
     pub fn scan_filed(path: &Path, cfg: &Config, dir: &Path) -> Result<Self> {
         Self::scan_watched(path, cfg, dir, None)
     }
 
-    /// `scan_filed`, reporting to `watch` as it reads and stopping, with \[20\]
+    /// `scan_filed`, reporting to `watch` as it reads and stopping, with \[42\]
     pub fn scan_watched(path: &Path, cfg: &Config, dir: &Path, watch: Option<Arc<dyn Watch>>) -> Result<Self> {
         use crate::merlin::keystore::{store_bytes, Filing};
         let need = std::fs::metadata(path).map_or(0, |m| store_bytes(m.len()));
@@ -486,6 +862,16 @@ impl Prepass {
             log::warn!("merlin's key store could not be made, falling back to reading the file a group at a time: {e}");
         }
         Self::scan_with(path, cfg, filing.ok(), Some(dir), watch.as_ref())
+    }
+
+    /// Each channel's CC73/CC75 changes (`Config::merlin_km_envelope`).
+    pub fn envelopes(&self) -> std::sync::Arc<Vec<Vec<(u64, u8, u8)>>> {
+        self.envelopes.clone()
+    }
+
+    /// Each channel's CC72 changes (`Config::merlin_km_release`).
+    pub fn releases(&self) -> std::sync::Arc<Vec<Vec<(u64, u8)>>> {
+        self.releases.clone()
     }
 
     /// Frames the song runs, by its last event and its tempo changes.
@@ -525,10 +911,10 @@ impl Prepass {
             w.tell(0, 0)?;
         }
         let window = crate::midi::window_share(&lens, crate::midi::READ_BUDGET);
-        // [21]
+        // [43]
         let held = cfg.merlin_km_ctl_held.max(1) as usize;
-        let sink = std::sync::Mutex::new(CtlSink { pitch: cfg.merlin_km_warp, ..CtlSink::default() });
-        // [22]
+        let sink = std::sync::Mutex::new(CtlSink { pitch: cfg.merlin_km_warp, gain: cfg.merlin_km_gain, lfo: cfg.merlin_km_lfo, filter: cfg.merlin_km_filter, porta: cfg.merlin_km_porta, release: cfg.merlin_km_release, envelope: cfg.merlin_km_envelope, ..CtlSink::default() });
+        // [44]
         let counted = std::sync::atomic::AtomicU64::new(0);
         let tally = |n: u64, bytes: u64| -> Result<()> {
             let seen = counted.fetch_add(n, std::sync::atomic::Ordering::Relaxed) + n;
@@ -556,6 +942,7 @@ impl Prepass {
                     let mut filer = filing.as_ref().map(|f| f.track(track as u32));
                     let mut mine = Vec::new();
                     let (mut seq, mut untold) = (0u64, 0u64);
+                    let (notes_before, mut off_seen) = (s.notes, false);
                     let (mut quiet, mut told_bytes) = (0u32, 0u64);
                     let told_every = cfg.merlin_told_events.max(1);
                     while let Some(ev) = r.next_event() {
@@ -599,6 +986,10 @@ impl Prepass {
                                 _ => {}
                             }
                         }
+                        off_seen |= matches!(ev, Event::NoteOff { .. });
+                    }
+                    if off_seen && s.notes == notes_before {
+                        s.offs_only.push(track as u32);
                     }
                     if let Some(f) = filer {
                         f.end();
@@ -611,9 +1002,10 @@ impl Prepass {
                 },
             )
             .try_reduce(TrackScan::default, |a, b| Ok(a.merge(b)))?;
-        let TrackScan { counts, ctls: ctl_counts, last_tick, notes, events } = scan;
+        let TrackScan { counts, ctls: ctl_counts, last_tick, mut offs_only, notes, events } = scan;
+        offs_only.sort_unstable();
         let CtlSink { held: mut ctls, disk: ctl_disk, count: ctl_count, mut marks, .. } = sink.into_inner().expect("no scan panics");
-        // [23]
+        // [45]
         ctls.par_sort_unstable_by_key(|c| c.at);
         marks.sort_unstable_by_key(|c| c.at);
         let clock0 = TempoClock::with_timing(header.division, cfg.sample_rate, cfg.tempo_timing);
@@ -637,15 +1029,56 @@ impl Prepass {
                 }
             }
         }
+        // Each channel's CC72 as it changes, for the tails it lands in.
+        let mut releases: Vec<Vec<(u64, u8)>> = vec![Vec::new(); CHANNELS];
+        if cfg.merlin_km_release {
+            let mut clock = clock0.clone();
+            for c in &marks {
+                match c.ctl {
+                    Ctl::Tempo(us) => clock.set_tempo(c.at.tick, us),
+                    Ctl::Chan(Event::Cc { ch, num: 72, val }) => {
+                        let r = &mut releases[ch as usize];
+                        if r.last().map_or(64, |l| l.1) != val {
+                            r.push((frame_of(&clock, c.at.tick), val));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // [46]
+        let mut envelopes: Vec<Vec<(u64, u8, u8)>> = vec![Vec::new(); CHANNELS];
+        if cfg.merlin_km_envelope {
+            let mut clock = clock0.clone();
+            let mut now = [[64u8; 2]; CHANNELS];
+            for c in &marks {
+                match c.ctl {
+                    Ctl::Tempo(us) => clock.set_tempo(c.at.tick, us),
+                    Ctl::Chan(Event::Cc { ch, num: num @ (73 | 75), val }) => {
+                        let s = &mut now[ch as usize];
+                        let was = *s;
+                        s[(num == 75) as usize] = val;
+                        if *s != was {
+                            envelopes[ch as usize].push((frame_of(&clock, c.at.tick), s[0], s[1]));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let glides = if cfg.merlin_km_porta { Glides::scan(path, &header, window, &marks, cfg, watch.map(|w| &**w as &dyn Watch))? } else { Glides::default() };
         Ok(Self {
             path: path.to_path_buf(),
+            glides: std::sync::Arc::new(glides),
+            releases: std::sync::Arc::new(releases),
+            envelopes: std::sync::Arc::new(envelopes),
             header,
             ctls,
             ctl_disk,
             ctl_count,
             ctl_counts,
             cuts: std::sync::Arc::new(cuts),
-            marks: if cfg.merlin_km_warp { marks } else { Vec::new() },
+            marks: if cfg.merlin_km_warp || cfg.merlin_km_gain || cfg.merlin_km_lfo || cfg.merlin_km_filter { marks } else { Vec::new() },
             clock: clock0,
             store: filing.and_then(|f| f.finish()),
             counts,
@@ -653,6 +1086,7 @@ impl Prepass {
             last_tick,
             watch: watch.cloned(),
             song_frames,
+            offs_only: std::sync::Arc::new(offs_only),
             notes,
             events,
             secs: t.elapsed().as_secs_f64(),
@@ -675,7 +1109,7 @@ impl Prepass {
         n
     }
 
-    /// Keys in groups of consecutive keys, each holding at most `budget` \[24\]
+    /// Keys in groups of consecutive keys, each holding at most `budget` \[47\]
     pub fn groups(&self, budget: u64) -> Vec<Vec<u8>> {
         let n = self.key_notes();
         let mut out: Vec<Vec<u8>> = Vec::new();
@@ -698,11 +1132,13 @@ impl Prepass {
         out
     }
 
-    /// Each channel's clock (`Warp`), by the channel state's own reading of \[25\]
+    /// Each channel's clock (`Warp`), by the channel state's own reading of \[48\]
     pub fn warps(&self, bank: &Bank, cfg: &Config) -> Vec<std::sync::Arc<Warp>> {
         let mut chans = crate::merlin::keyrec::Channels::new(bank, cfg);
         let mut clock = self.clock.clone();
         let mut out: Vec<Warp> = vec![Warp::default(); CHANNELS];
+        let lfos = self.lfos(bank, cfg);
+        let mut base: Vec<Vec<(u64, f64)>> = vec![Vec::new(); CHANNELS];
         for c in &self.marks {
             let ch = c.ch;
             let was = chans.bend(ch);
@@ -716,7 +1152,137 @@ impl Prepass {
                 _ => continue,
             }
             if chans.bend(ch) != was {
-                out[ch as usize].change(frame_of(&clock, c.at.tick), chans.bend(ch) as f64 / crate::fixed::BEND_ONE as f64);
+                base[ch as usize].push((frame_of(&clock, c.at.tick), chans.bend(ch) as f64 / crate::fixed::BEND_ONE as f64));
+            }
+        }
+        for (ch, w) in out.iter_mut().enumerate() {
+            let Some(lfo) = lfos.get(ch).filter(|l| l.vibrato()) else {
+                for &(f, r) in &base[ch] {
+                    w.change(f, r);
+                }
+                continue;
+            };
+            // [49]
+            let (mut b, mut v, mut i, mut now) = (1.0f64, 1.0f64, 0usize, 1.0f64);
+            let mut set = |w: &mut Warp, f: u64, r: f64| {
+                if r.to_bits() != now.to_bits() {
+                    w.change(f, r);
+                    now = r;
+                }
+            };
+            for (k, vib, _, s) in lfo.tiles() {
+                let at = k * lfo.tile;
+                while i < base[ch].len() && base[ch][i].0 < at {
+                    b = base[ch][i].1;
+                    set(w, base[ch][i].0, b * v);
+                    i += 1;
+                }
+                while i < base[ch].len() && base[ch][i].0 == at {
+                    b = base[ch][i].1;
+                    i += 1;
+                }
+                v = if vib > 0.0 { (vib * s / 1200.0).exp2() } else { 1.0 };
+                set(w, at, b * v);
+            }
+            for &(f, r) in &base[ch][i..] {
+                set(w, f, r * v);
+            }
+        }
+        out.into_iter().map(std::sync::Arc::new).collect()
+    }
+
+    /// Each channel's filter offset along the song, `[cutoff cents, resonance \[50\]
+    pub fn filters(&self, bank: &Bank, cfg: &Config) -> Vec<std::sync::Arc<GainCurve>> {
+        let mut chans = crate::merlin::keyrec::Channels::new(bank, cfg);
+        let mut clock = self.clock.clone();
+        let mut out: Vec<GainCurve> = (0..CHANNELS).map(|ch| GainCurve::new(cfg.gate_frames as u64, chans.filter_offset(ch as u8))).collect();
+        for c in &self.marks {
+            let ch = c.ch;
+            let was = chans.filter_offset(ch);
+            match c.ctl {
+                Ctl::Tempo(us) => {
+                    clock.set_tempo(c.at.tick, us);
+                    continue;
+                }
+                Ctl::Reset => chans.reset(ch),
+                Ctl::Chan(ev) => chans.apply(bank, &ev),
+                _ => continue,
+            }
+            let now = chans.filter_offset(ch);
+            if now.map(f32::to_bits) != was.map(f32::to_bits) {
+                out[ch as usize].change(frame_of(&clock, c.at.tick), now);
+            }
+        }
+        out.into_iter().map(std::sync::Arc::new).collect()
+    }
+
+    /// Each channel's LFO controls as they change (`Lfo`), when \[51\]
+    fn lfos(&self, bank: &Bank, cfg: &Config) -> Vec<Lfo> {
+        if !cfg.merlin_km_lfo {
+            return Vec::new();
+        }
+        let mut chans = crate::merlin::keyrec::Channels::new(bank, cfg);
+        let mut clock = self.clock.clone();
+        let tile = (cfg.gate_frames as u64).max(1);
+        // Past the stream's end by what a tail may still ring.
+        let end = self.song_frames + 10 * cfg.sample_rate as u64;
+        let mut out: Vec<Lfo> = (0..CHANNELS)
+            .map(|ch| {
+                let (v, t, r) = chans.lfo(ch as u8);
+                Lfo { tile, tile_seconds: tile as f64 / cfg.sample_rate as f64, end, at: vec![(0, v, t, r)] }
+            })
+            .collect();
+        for c in &self.marks {
+            let ch = c.ch;
+            match c.ctl {
+                Ctl::Tempo(us) => {
+                    clock.set_tempo(c.at.tick, us);
+                    continue;
+                }
+                Ctl::Reset => chans.reset(ch),
+                Ctl::Chan(ev) => chans.apply(bank, &ev),
+                _ => continue,
+            }
+            let now = chans.lfo(ch);
+            let l = &mut out[ch as usize];
+            let last = *l.at.last().expect("a first state");
+            if (last.1, last.2, last.3) != now {
+                let f = frame_of(&clock, c.at.tick);
+                if last.0 == f {
+                    *l.at.last_mut().expect("a first state") = (f, now.0, now.1, now.2);
+                } else {
+                    l.at.push((f, now.0, now.1, now.2));
+                }
+            }
+        }
+        out
+    }
+
+    /// Each channel's gain along the song (`GainCurve`), by the channel \[52\]
+    pub fn gains(&self, bank: &Bank, cfg: &Config) -> Vec<std::sync::Arc<GainCurve>> {
+        let mut chans = crate::merlin::keyrec::Channels::new(bank, cfg);
+        let mut clock = self.clock.clone();
+        let mut out: Vec<GainCurve> = (0..CHANNELS).map(|ch| GainCurve::new(cfg.gate_frames as u64, chans.gain(ch as u8))).collect();
+        for c in &self.marks {
+            let ch = c.ch;
+            let was = chans.gain(ch);
+            match c.ctl {
+                Ctl::Tempo(us) => {
+                    clock.set_tempo(c.at.tick, us);
+                    continue;
+                }
+                Ctl::Reset => chans.reset(ch),
+                Ctl::Chan(ev) => chans.apply(bank, &ev),
+                _ => continue,
+            }
+            let now = chans.gain(ch);
+            if now.map(f32::to_bits) != was.map(f32::to_bits) {
+                out[ch as usize].change(frame_of(&clock, c.at.tick), now);
+            }
+        }
+        for (ch, lfo) in self.lfos(bank, cfg).iter().enumerate() {
+            if lfo.tremolo() {
+                out[ch].tremolo(lfo);
             }
         }
         out.into_iter().map(std::sync::Arc::new).collect()
@@ -728,7 +1294,7 @@ impl Prepass {
         CtlWalk { mem: &self.ctls, file: self.ctl_disk.as_ref().map(|d| &d.file), runs, bytes: Vec::new(), out: Vec::new() }
     }
 
-    /// Window ends, in ticks, for `keys`: each window as many whole buckets as \[26\]
+    /// Window ends, in ticks, for `keys`: each window as many whole buckets as \[53\]
     fn windows(&self, keys: &[u8], notes: u64) -> Vec<u64> {
         let notes = notes.max(1);
         let mut ends = Vec::new();
@@ -756,7 +1322,7 @@ impl Prepass {
     }
 }
 
-/// Paired notes, as the driver pairs them: `count` identical copies on `slot` \[27\]
+/// Paired notes, as the driver pairs them: `count` identical copies on `slot` \[54\]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Note {
     pub start: u64,
@@ -771,9 +1337,13 @@ pub struct Note {
     pub sound: [u8; 5],
     /// The channel's gain at the release, which the release tail is fired at.
     pub gain_off: [f32; 2],
+    /// Its portamento, `glide_pack`'s, 0 for none (`Glides`).
+    pub glide: u16,
+    /// CC72 at its release, which its release rate is taken from with \[55\]
+    pub release_cc: u8,
     /// Released by a CC120, which stops it rather than releasing it.
     pub cut: bool,
-    /// The frame of the first CC120 on its channel after its release, which \[28\]
+    /// The frame of the first CC120 on its channel after its release, which \[56\]
     pub cut_at: u64,
 }
 
@@ -786,7 +1356,213 @@ struct Run {
     at: crate::merlin::keyrec::Strike,
 }
 
-/// The driver's `GateTable`, for one group's keys, with each slot's sounding \[29\]
+/// Notes ending on one frame of a slot that [`ByTrack`] looks back over for one \[57\]
+const SAME_END: usize = 32;
+
+/// No node, in [`ByTrack`]'s lists.
+const NIL: u32 = 0;
+
+/// A run in [`ByTrack`], on two lists: its slot's, in strike order both ways, \[58\]
+#[derive(Clone, Copy)]
+struct Node {
+    run: Run,
+    track: u32,
+    /// Runs struck before it in the pairing, which says whether a sostenuto \[59\]
+    seq: u64,
+    prev: u32,
+    next: u32,
+    next_own: u32,
+}
+
+/// One track's runs on one slot: the slot and one, or zero for none claimed.
+#[derive(Clone, Copy, Default)]
+struct Own {
+    slot: u32,
+    head: u32,
+    tail: u32,
+}
+
+/// The sounding notes by the track that struck them, for \[60\]
+struct ByTrack {
+    /// The tracks that only end notes, which end the slot's oldest.
+    offs_only: std::sync::Arc<Vec<u32>>,
+    /// Entry 0 is `NIL`'s; freed ones are chained through `next`.
+    nodes: Vec<Node>,
+    free: u32,
+    /// Each slot's oldest and newest.
+    slots: Vec<[u32; 2]>,
+    /// A track's runs by key, `at[key] * tracks + track`, for the first slot \[61\]
+    first: Vec<Own>,
+    at: [u32; KEYS],
+    tracks: usize,
+    more: rustc_hash::FxHashMap<(u32, u32), Own>,
+    /// Copies let go under a pedal, in the order they were.
+    pending: Vec<Vec<Run>>,
+    seq: u64,
+    /// `seq` when each channel's sostenuto pedal went down.
+    caught: Vec<u64>,
+    /// Each slot's notes ending on the frame it last released on, held until \[62\]
+    out: Vec<Vec<Note>>,
+}
+
+impl ByTrack {
+    fn new(keys: &[u8], tracks: usize, offs_only: std::sync::Arc<Vec<u32>>) -> Self {
+        let mut at = [0u32; KEYS];
+        for (i, &k) in keys.iter().enumerate() {
+            at[k as usize & 127] = i as u32;
+        }
+        let rest = Strike { preset: 0, gain: [0.0; 2], bend: 0, sound: [0; 5], glide: 0 };
+        let nil = Node { run: Run { start: 0, vel: 0, count: 0, at: rest }, track: 0, seq: 0, prev: NIL, next: NIL, next_own: NIL };
+        Self {
+            offs_only,
+            nodes: vec![nil],
+            free: NIL,
+            slots: vec![[NIL; 2]; CHANNELS * KEYS],
+            first: vec![Own::default(); keys.len() * tracks],
+            at,
+            tracks,
+            more: Default::default(),
+            pending: vec![Vec::new(); CHANNELS * KEYS],
+            seq: 0,
+            caught: vec![0; CHANNELS],
+            out: vec![Vec::new(); CHANNELS * KEYS],
+        }
+    }
+
+    fn own(&mut self, s: usize, track: u32) -> Option<&mut Own> {
+        let f = &mut self.first[self.at[s % KEYS] as usize * self.tracks + track as usize];
+        match f.slot {
+            0 => None,
+            x if x as usize == s + 1 => Some(f),
+            _ => self.more.get_mut(&(s as u32, track)),
+        }
+    }
+
+    /// `n` copies struck, joined to the track's last run when they are the \[63\]
+    fn strike(&mut self, s: usize, track: u32, run: Run, pedal: bool) -> bool {
+        let caught = if pedal { self.caught[s / KEYS] } else { 0 };
+        let tail = self.own(s, track).map_or(NIL, |o| o.tail);
+        if tail != NIL {
+            let t = &mut self.nodes[tail as usize];
+            if t.run.start == run.start && t.run.vel == run.vel && t.run.at == run.at && t.seq >= caught {
+                if let Some(c) = t.run.count.checked_add(run.count) {
+                    t.run.count = c;
+                    return false;
+                }
+            }
+        }
+        let last = self.slots[s][1];
+        let node = Node { run, track, seq: self.seq, prev: last, next: NIL, next_own: NIL };
+        self.seq += 1;
+        let i = match self.free {
+            NIL => {
+                self.nodes.push(node);
+                (self.nodes.len() - 1) as u32
+            }
+            i => {
+                self.free = self.nodes[i as usize].next;
+                self.nodes[i as usize] = node;
+                i
+            }
+        };
+        match last {
+            NIL => self.slots[s][0] = i,
+            l => self.nodes[l as usize].next = i,
+        }
+        self.slots[s][1] = i;
+        if tail != NIL {
+            self.nodes[tail as usize].next_own = i;
+        }
+        match self.own(s, track) {
+            Some(o) => {
+                if o.head == NIL {
+                    o.head = i;
+                }
+                o.tail = i;
+            }
+            None => {
+                let o = Own { slot: s as u32 + 1, head: i, tail: i };
+                let f = &mut self.first[self.at[s % KEYS] as usize * self.tracks + track as usize];
+                if f.slot == 0 {
+                    *f = o;
+                } else {
+                    self.more.insert((s as u32, track), o);
+                }
+            }
+        }
+        true
+    }
+
+    /// The run a note-off of `track` ends first, `NIL` for none.
+    fn next(&mut self, s: usize, track: u32) -> u32 {
+        if !self.offs_only.is_empty() && self.offs_only.binary_search(&track).is_ok() {
+            return self.slots[s][0];
+        }
+        self.own(s, track).map_or(NIL, |o| o.head)
+    }
+
+    /// Up to `n` copies of run `i`, the oldest of its track's on `s` -- a \[64\]
+    fn take(&mut self, s: usize, i: u32, n: u32) -> (Run, bool) {
+        let node = &mut self.nodes[i as usize];
+        let k = n.min(node.run.count);
+        let run = Run { count: k, ..node.run };
+        node.run.count -= k;
+        if node.run.count > 0 {
+            return (run, false);
+        }
+        let Node { track, prev, next, next_own, .. } = *node;
+        node.next = self.free;
+        self.free = i;
+        match prev {
+            NIL => self.slots[s][0] = next,
+            p => self.nodes[p as usize].next = next,
+        }
+        match next {
+            NIL => self.slots[s][1] = prev,
+            x => self.nodes[x as usize].prev = prev,
+        }
+        let o = self.own(s, track).expect("a sounding run's track has its queue");
+        debug_assert_eq!(o.head, i);
+        o.head = next_own;
+        if next_own == NIL {
+            o.tail = NIL;
+        }
+        (run, true)
+    }
+
+    /// The notes on `s` struck before `seq` are let go under a pedal: how many \[65\]
+    fn hold_before(&mut self, s: usize, seq: u64) -> usize {
+        let mut n = 0;
+        while self.slots[s][0] != NIL && self.nodes[self.slots[s][0] as usize].seq < seq {
+            let run = self.take(s, self.slots[s][0], u32::MAX).0;
+            self.pending[s].push(run);
+            n += 1;
+        }
+        n
+    }
+
+    /// Everything `s` holds, what a pedal kept first, then the rest as struck; \[66\]
+    fn take_all(&mut self, s: usize) -> (Vec<Run>, usize) {
+        let mut out = std::mem::take(&mut self.pending[s]);
+        let held = out.len();
+        while self.slots[s][0] != NIL {
+            out.push(self.take(s, self.slots[s][0], u32::MAX).0);
+        }
+        let n = out.len() - held;
+        (out, n)
+    }
+
+    /// The earliest start on `s` still to be released.
+    fn earliest(&self, s: usize) -> u64 {
+        let open = match self.slots[s][0] {
+            NIL => u64::MAX,
+            i => self.nodes[i as usize].run.start,
+        };
+        self.pending[s].iter().fold(open, |f, r| f.min(r.start))
+    }
+}
+
+/// The driver's `GateTable`, for one group's keys, with each slot's sounding \[67\]
 struct Pairing {
     keys: Vec<u8>,
     /// Every channel's state, as records read it.
@@ -801,7 +1577,7 @@ struct Pairing {
     /// Runs held across all slots, and the most at once.
     live: usize,
     peak_live: usize,
-    /// Each slot's last release, held until the next one differs, so copies \[30\]
+    /// Each slot's last release, held until the next one differs, so copies \[68\]
     out: Vec<Option<Note>>,
     /// Notes handed to the sink, and the copies they stand for.
     runs: u64,
@@ -812,10 +1588,14 @@ struct Pairing {
     /// Each channel's CC120 frames, and how many of them the stream has passed.
     cuts: std::sync::Arc<Vec<Vec<u64>>>,
     cuts_seen: [u32; CHANNELS],
+    /// The file's gliding note-ons, and each slot's note-ons so far at the \[69\]
+    glides: std::sync::Arc<Glides>,
+    occ: rustc_hash::FxHashMap<usize, (Place, u32)>,
+    by_track: Option<ByTrack>,
 }
 
 impl Pairing {
-    fn new(keys: Vec<u8>, chans: crate::merlin::keyrec::Channels, cuts: std::sync::Arc<Vec<Vec<u64>>>) -> Self {
+    fn new(keys: Vec<u8>, chans: crate::merlin::keyrec::Channels, cuts: std::sync::Arc<Vec<Vec<u64>>>, glides: std::sync::Arc<Glides>) -> Self {
         let slots = CHANNELS * KEYS;
         Self {
             keys,
@@ -836,6 +1616,9 @@ impl Pairing {
             emitted: Vec::new(),
             cuts,
             cuts_seen: [0; CHANNELS],
+            glides,
+            occ: Default::default(),
+            by_track: None,
         }
     }
 
@@ -843,11 +1626,41 @@ impl Pairing {
         ch as usize * KEYS + (key as usize & 127)
     }
 
-    fn note_on(&mut self, ch: u8, key: u8, vel: u8, frame: u64, n: u32) {
+    fn note_on(&mut self, ch: u8, key: u8, vel: u8, frame: u64, n: u32, place: Place) {
         let s = Self::slot(ch, key);
         self.on[s] = self.on[s].wrapping_add(n);
         self.note_ons += n as u64;
         let at = self.chans.strike(ch);
+        if self.glides.is_empty() {
+            self.open_run(s, frame, vel, n, at, place.track);
+            return;
+        }
+        // [70]
+        let o = match self.occ.get(&s) {
+            Some(&(p, c)) if p == place => c,
+            _ => 0,
+        };
+        self.occ.insert(s, (place, o + n));
+        let mut i = 0;
+        while i < n {
+            let g = self.glides.get(place, s as u16, o + i);
+            let mut j = i + 1;
+            while j < n && self.glides.get(place, s as u16, o + j) == g {
+                j += 1;
+            }
+            self.open_run(s, frame, vel, j - i, Strike { glide: g, ..at }, place.track);
+            i = j;
+        }
+    }
+
+    fn open_run(&mut self, s: usize, frame: u64, vel: u8, n: u32, at: Strike, track: u32) {
+        if let Some(b) = &mut self.by_track {
+            if b.strike(s, track, Run { start: frame, vel, count: n, at }, self.sostenuto[s / KEYS]) {
+                self.live += 1;
+                self.peak_live = self.peak_live.max(self.live);
+            }
+            return;
+        }
         let same = |r: &Run| r.start == frame && r.vel == vel && r.at == at;
         let q = &mut self.open[s];
         match q.back_mut() {
@@ -860,7 +1673,7 @@ impl Pairing {
         }
     }
 
-    /// `GateTable::publish_off`: the next `n` sounding copies of `s` end at \[31\]
+    /// `GateTable::publish_off`: the next `n` sounding copies of `s` end at \[71\]
     fn publish(&mut self, s: usize, frame: u64, n: u32) {
         self.publish_as(s, frame, n, false)
     }
@@ -868,56 +1681,104 @@ impl Pairing {
     /// `publish`, saying whether a CC120 is what ends them.
     fn publish_as(&mut self, s: usize, frame: u64, mut n: u32, cut: bool) {
         self.off[s] = self.off[s].wrapping_add(n);
+        while n > 0 {
+            let Some(r) = self.open[s].front_mut() else { break };
+            let run = Run { count: n.min(r.count), ..*r };
+            r.count -= run.count;
+            n -= run.count;
+            if r.count == 0 {
+                self.open[s].pop_front();
+                self.live -= 1;
+            }
+            self.let_go(s, run, frame, cut);
+        }
+    }
+
+    /// `run`'s copies end at `frame`.
+    fn let_go(&mut self, s: usize, r: Run, frame: u64, cut: bool) {
         let c = s / KEYS;
         let gain_off = self.chans.gain(c as u8);
         let cut_at = if cut { u64::MAX } else { self.cuts[c].get(self.cuts_seen[c] as usize).copied().unwrap_or(u64::MAX) };
-        let q = &mut self.open[s];
-        while n > 0 {
-            let Some(r) = q.front_mut() else { break };
-            let k = n.min(r.count);
-            let note = Note { start: r.start, end: frame.max(r.start), slot: s as u32, vel: r.vel, count: k, preset: r.at.preset, gain_on: r.at.gain, bend: r.at.bend, sound: r.at.sound, gain_off, cut, cut_at };
-            // [32]
-            match &mut self.out[s] {
-                Some(o) if Note { count: o.count, ..note } == *o && o.count.checked_add(k).is_some() => o.count += k,
-                o => {
-                    if let Some(prev) = o.replace(note) {
-                        self.emitted.push(prev);
-                        self.runs += 1;
-                    }
+        let note = Note { start: r.start, end: frame.max(r.start), slot: s as u32, vel: r.vel, count: r.count, preset: r.at.preset, gain_on: r.at.gain, bend: r.at.bend, sound: r.at.sound, gain_off, glide: r.at.glide, release_cc: self.chans.sound(c as u8)[1], cut, cut_at };
+        self.copies += r.count as u64;
+        if let Some(b) = &mut self.by_track {
+            let out = &mut b.out[s];
+            if out.last().is_some_and(|o| o.end != note.end) {
+                self.runs += out.len() as u64;
+                self.emitted.append(out);
+            }
+            let same = |o: &&mut Note| Note { count: o.count, ..note } == **o && o.count.checked_add(r.count).is_some();
+            match out.iter_mut().rev().take(SAME_END).find(same) {
+                Some(o) => o.count += r.count,
+                None => out.push(note),
+            }
+            return;
+        }
+        // [72]
+        match &mut self.out[s] {
+            Some(o) if Note { count: o.count, ..note } == *o && o.count.checked_add(r.count).is_some() => o.count += r.count,
+            o => {
+                if let Some(prev) = o.replace(note) {
+                    self.emitted.push(prev);
+                    self.runs += 1;
                 }
             }
-            self.copies += k as u64;
-            r.count -= k;
-            n -= k;
-            if r.count == 0 {
-                q.pop_front();
-                self.live -= 1;
+        }
+    }
+
+    /// `n` note-offs of `track` on slot `s`, paired by track.
+    fn note_offs_by_track(&mut self, s: usize, frame: u64, mut n: u32, track: u32) {
+        let c = s / KEYS;
+        while n > 0 {
+            let b = self.by_track.as_mut().expect("paired by track");
+            let i = b.next(s, track);
+            if i == NIL {
+                return;
             }
+            let held = self.sustain[c] || self.sostenuto[c] && b.nodes[i as usize].seq < b.caught[c];
+            let (run, last) = b.take(s, i, n);
+            n -= run.count;
+            self.live -= last as usize;
+            if held {
+                b.pending[s].push(run);
+                continue;
+            }
+            self.let_go(s, run, frame, false);
+        }
+    }
+
+    /// Everything on `s` ends at `frame`, paired by track.
+    fn end_all_by_track(&mut self, s: usize, frame: u64, cut: bool) {
+        let (runs, open) = self.by_track.as_mut().expect("paired by track").take_all(s);
+        self.live -= open;
+        for r in runs {
+            self.let_go(s, r, frame, cut);
         }
     }
 
     fn note_off(&mut self, ch: u8, key: u8, frame: u64) {
         let s = Self::slot(ch, key);
         let c = ch as usize;
-        if self.sostenuto[c] && self.sost_held[s] > 0 {
-            if self.off[s].wrapping_add(self.pending[s]) != self.on[s] {
-                self.pending[s] += 1;
-                self.sost_held[s] -= 1;
-            }
+        if self.off[s].wrapping_add(self.pending[s]) == self.on[s] {
             return;
         }
-        if self.sustain[c] {
-            if self.off[s].wrapping_add(self.pending[s]) != self.on[s] {
-                self.pending[s] += 1;
-            }
-        } else if self.off[s] != self.on[s] {
+        let caught = self.sostenuto[c] && self.sost_held[s] > 0;
+        if caught {
+            self.sost_held[s] -= 1;
+        }
+        if caught || self.sustain[c] {
+            self.pending[s] += 1;
+        } else {
             self.publish(s, frame, 1);
         }
     }
 
-    /// `n` of `note_off` at once. Identical note-offs reach here folded, and \[33\]
-    fn note_offs(&mut self, ch: u8, key: u8, frame: u64, n: u32) {
+    /// `n` of `note_off` at once. Identical note-offs reach here folded, and \[73\]
+    fn note_offs(&mut self, ch: u8, key: u8, frame: u64, n: u32, track: u32) {
         let c = ch as usize;
+        if self.by_track.is_some() {
+            return self.note_offs_by_track(Self::slot(ch, key), frame, n, track);
+        }
         if self.sustain[c] || self.sostenuto[c] {
             for _ in 0..n {
                 self.note_off(ch, key, frame);
@@ -949,6 +1810,10 @@ impl Pairing {
             return;
         }
         self.sostenuto[c] = down;
+        if let (true, Some(b)) = (down, &mut self.by_track) {
+            b.caught[c] = b.seq;
+            return;
+        }
         if down {
             for &k in &self.keys {
                 let s = Self::slot(ch, k);
@@ -968,6 +1833,12 @@ impl Pairing {
     fn flush_pending(&mut self, ch: u8, frame: u64) {
         for i in 0..self.keys.len() {
             let s = Self::slot(ch, self.keys[i]);
+            if let Some(b) = &mut self.by_track {
+                for r in std::mem::take(&mut b.pending[s]) {
+                    self.let_go(s, r, frame, false);
+                }
+                continue;
+            }
             let n = self.pending[s];
             if n != 0 {
                 self.pending[s] = 0;
@@ -977,19 +1848,31 @@ impl Pairing {
     }
 
     fn all_notes_off(&mut self, ch: u8, frame: u64) {
-        if self.sustain[ch as usize] {
-            for &k in &self.keys {
-                let s = Self::slot(ch, k);
-                self.pending[s] = self.on[s].wrapping_sub(self.off[s]);
-            }
-            return;
-        }
+        let c = ch as usize;
         for i in 0..self.keys.len() {
             let s = Self::slot(ch, self.keys[i]);
-            let n = self.on[s].wrapping_sub(self.off[s]);
-            if n != 0 {
-                self.publish(s, frame, n);
+            if let Some(b) = &mut self.by_track {
+                // [74]
+                let before = match (self.sustain[c], self.sostenuto[c]) {
+                    (true, _) => u64::MAX,
+                    (_, true) => b.caught[c],
+                    _ => 0,
+                };
+                self.live -= b.hold_before(s, before);
+                if !self.sustain[c] {
+                    let held = std::mem::take(&mut b.pending[s]);
+                    self.end_all_by_track(s, frame, false);
+                    self.by_track.as_mut().expect("paired by track").pending[s] = held;
+                }
+                continue;
             }
+            let sounding = self.on[s].wrapping_sub(self.off[s]);
+            let held = if self.sustain[c] { sounding } else { self.pending[s] + self.sost_held[s] };
+            if sounding != held {
+                self.publish(s, frame, sounding - held);
+            }
+            self.pending[s] = held;
+            self.sost_held[s] = 0;
         }
     }
 
@@ -997,6 +1880,10 @@ impl Pairing {
     fn all_sound_off(&mut self, ch: u8, frame: u64, cut: bool) {
         for i in 0..self.keys.len() {
             let s = Self::slot(ch, self.keys[i]);
+            if self.by_track.is_some() {
+                self.end_all_by_track(s, frame, cut);
+                continue;
+            }
             let n = self.on[s].wrapping_sub(self.off[s]);
             if n != 0 {
                 self.publish_as(s, frame, n, cut);
@@ -1016,6 +1903,10 @@ impl Pairing {
         let mut f = u64::MAX;
         for &k in &self.keys {
             for ch in 0..CHANNELS {
+                if let Some(b) = &self.by_track {
+                    f = f.min(b.earliest(Self::slot(ch as u8, k)));
+                    continue;
+                }
                 if let Some(r) = self.open[Self::slot(ch as u8, k)].front() {
                     f = f.min(r.start);
                 }
@@ -1030,6 +1921,12 @@ impl Pairing {
         keys.sort_unstable();
         for ch in 0..CHANNELS {
             for &k in &keys {
+                if let Some(b) = &mut self.by_track {
+                    let out = &mut b.out[Self::slot(ch as u8, k)];
+                    self.runs += out.len() as u64;
+                    self.emitted.append(out);
+                    continue;
+                }
                 if let Some(n) = self.out[Self::slot(ch as u8, k)].take() {
                     self.emitted.push(n);
                     self.runs += 1;
@@ -1048,7 +1945,7 @@ pub struct ExtractOpts {
 
 impl Default for ExtractOpts {
     fn default() -> Self {
-        // [34]
+        // [75]
         Self { window_notes: 1 << 18 }
     }
 }
@@ -1064,18 +1961,18 @@ pub struct ExtractStats {
     /// Note-ons in the largest window, and runs sounding at once.
     pub peak_window: usize,
     pub peak_live: usize,
-    /// The tracks read into their buffers, then each pairing's window merged \[35\]
+    /// The tracks read into their buffers, then each pairing's window merged \[76\]
     pub read_secs: f64,
     pub pair_secs: f64,
-    /// Within those, summed over the pairings: keys read from the store, the \[36\]
+    /// Within those, summed over the pairings: keys read from the store, the \[77\]
     pub load_secs: f64,
     pub merge_secs: f64,
     pub match_secs: f64,
     pub sink_secs: f64,
     pub after_secs: f64,
-    /// What the group's notes asked of the channel state that records do \[37\]
+    /// What the group's notes asked of the channel state that records do \[78\]
     pub unsupported: u32,
-    /// The frame everything still held is released at, the start of the \[38\]
+    /// The frame everything still held is released at, the start of the \[79\]
     pub eof: Option<u64>,
 }
 
@@ -1087,11 +1984,11 @@ struct NoteEv {
     key: u8,
     /// Zero for a note-off.
     vel: u8,
-    /// Identical note events read back to back in one track on one tick, \[39\]
+    /// Identical note events read back to back in one track on one tick, \[80\]
     count: u32,
 }
 
-/// One track's stream of one key in a group pass, holding the event it read \[40\]
+/// One track's stream of one key in a group pass, holding the event it read \[81\]
 struct FiledKey {
     cursor: crate::merlin::keystore::Cursor,
     /// The pairing it feeds.
@@ -1119,7 +2016,7 @@ impl FiledKey {
     }
 }
 
-/// One track's reader in a group pass, holding the event it read past the \[41\]
+/// One track's reader in a group pass, holding the event it read past the \[82\]
 struct TrackPass {
     reader: TrackReader,
     held: Option<(u64, Event)>,
@@ -1127,7 +2024,7 @@ struct TrackPass {
     track: u32,
 }
 
-/// A run of neighbouring tracks, read by one worker into one buffer per \[42\]
+/// A run of neighbouring tracks, read by one worker into one buffer per \[83\]
 struct Worker {
     tracks: Vec<TrackPass>,
     /// With a store, what stands for `tracks`: each track's keys.
@@ -1137,8 +2034,11 @@ struct Worker {
 }
 
 impl Worker {
-    /// Its tracks' events of the window ending at tick `end`, the group's \[43\]
-    fn fill(&mut self, end: u64, sub_of: &[u8; KEYS], buf: &mut [Vec<NoteEv>], bytes: &[u8], shared: &[bool]) {
+    /// Its tracks' events of the window ending at tick `end`, the group's \[84\]
+    fn fill(&mut self, end: u64, sub_of: &[u8; KEYS], buf: &mut [Vec<NoteEv>], bytes: &[u8], shared: &[bool], (watch, tell_every): (Option<&dyn Watch>, u64)) -> bool {
+        if watch.is_some_and(|w| w.stopped()) {
+            return false;
+        }
         for b in buf.iter_mut() {
             b.clear();
         }
@@ -1155,17 +2055,31 @@ impl Worker {
             }
         }
         let keep: [bool; 128] = std::array::from_fn(|k| sub_of[k] != NONE);
+        // [85]
+        let mut scanned = 0u64;
         for tp in &mut self.tracks {
             self.fold_ok.fill(false);
             loop {
-                // [44]
+                // [86]
                 if tp.held.is_none() {
-                    tp.reader.skip_unkept(end, &keep);
+                    scanned += tp.reader.skip_unkept(end, &keep);
+                    if scanned >= tell_every {
+                        if let Some(w) = watch {
+                            w.extracted();
+                            if w.stopped() {
+                                return false;
+                            }
+                        }
+                        scanned = 0;
+                    }
                 }
                 let (tick, ev) = match tp.held.take() {
                     Some(h) => h,
                     None => match tp.reader.next_event() {
-                        Some(ev) => (tp.reader.tick, ev),
+                        Some(ev) => {
+                            scanned += 1;
+                            (tp.reader.tick, ev)
+                        }
                         None => break,
                     },
                 };
@@ -1189,7 +2103,7 @@ impl Worker {
                 if sub == NONE {
                     continue;
                 }
-                // [45]
+                // [87]
                 let (buf, ok) = (&mut buf[sub as usize], &mut self.fold_ok[sub as usize]);
                 if let Some(last) = buf.last_mut().filter(|l| *ok && l.at.tick == tick && l.at.track == tp.track && l.ch == ch && l.key == key && l.vel == vel && l.count < u32::MAX) {
                     last.count += 1;
@@ -1199,10 +2113,11 @@ impl Worker {
                 *ok = true;
             }
         }
+        true
     }
 }
 
-/// The workers' buffers for pairing `sub` merged into `out` in stream order: \[46\]
+/// The workers' buffers for pairing `sub` merged into `out` in stream order: \[88\]
 fn merge_by_tick(bufs: &[Vec<Vec<NoteEv>>], sub: usize, window: (u64, u64), out: &mut Vec<NoteEv>, bins: &mut Vec<u32>) {
     let n: usize = bufs.iter().map(|w| w[sub].len()).sum();
     let Some(&first) = bufs.iter().flat_map(|w| w[sub].first()).next() else {
@@ -1211,7 +2126,7 @@ fn merge_by_tick(bufs: &[Vec<Vec<NoteEv>>], sub: usize, window: (u64, u64), out:
     };
     let all = || bufs.iter().flat_map(|w| w[sub].iter());
     let limit = (n as u64 * 4).max(1 << 16);
-    // [47]
+    // [89]
     let (lo, range) = if window.1 != u64::MAX && window.1 - window.0 <= limit {
         (window.0, window.1 - window.0)
     } else {
@@ -1244,7 +2159,7 @@ fn merge_by_tick(bufs: &[Vec<Vec<NoteEv>>], sub: usize, window: (u64, u64), out:
     }
 }
 
-/// One pass over the file for `keys`: their notes paired and handed to `sink` \[48\]
+/// One pass over the file for `keys`: their notes paired and handed to `sink` \[90\]
 pub fn extract(pre: &Prepass, cfg: &Config, bank: &Bank, keys: &[u8], opts: ExtractOpts, mut sink: impl FnMut(Note)) -> Result<ExtractStats> {
     let (st, _) = extract_core::<(), fn(&mut (), Note)>(pre, cfg, bank, keys, opts, None, None, &mut sink)?;
     Ok(st)
@@ -1256,10 +2171,10 @@ pub type Pairings<S> = Vec<(Vec<u8>, S)>;
 /// What makes a pairing's sink, and what hands it a note.
 type PerPairing<'a, S, F> = (&'a dyn Fn(&[u8]) -> S, &'a F);
 
-/// What [`extract_par`] calls after each window but the last, with the sinks \[49\]
+/// What [`extract_par`] calls after each window but the last, with the sinks \[91\]
 pub type AfterWindow<'a, S> = &'a mut dyn FnMut(&mut [Option<S>], u64) -> bool;
 
-/// [`extract`] with a sink per pairing, each fed on a worker as its pairing \[50\]
+/// [`extract`] with a sink per pairing, each fed on a worker as its pairing \[92\]
 #[allow(clippy::too_many_arguments)]
 pub fn extract_par<S: Send, F: Fn(&mut S, Note) + Sync>(
     pre: &Prepass,
@@ -1286,7 +2201,7 @@ fn extract_core<S: Send, F: Fn(&mut S, Note) + Sync>(
     sink: &mut dyn FnMut(Note),
 ) -> Result<(ExtractStats, Pairings<S>)> {
     let mut st = ExtractStats::default();
-    // [51]
+    // [93]
     let counts = pre.key_notes();
     let mut order: Vec<u8> = keys.to_vec();
     order.sort_by_key(|&k| (std::cmp::Reverse(counts[k as usize & 127]), k));
@@ -1301,7 +2216,7 @@ fn extract_core<S: Send, F: Fn(&mut S, Note) + Sync>(
         sub_keys[i].push(k & 127);
         sub_of[k as usize & 127] = i as u8;
     }
-    // [52]
+    // [94]
     let runs = (rayon::current_num_threads() * 4).max(1) as u64;
     let mut workers: Vec<Worker> = Vec::new();
     let mut acc = 0u64;
@@ -1347,7 +2262,13 @@ fn extract_core<S: Send, F: Fn(&mut S, Note) + Sync>(
     let clock0 = TempoClock::with_timing(pre.header.division, cfg.sample_rate, cfg.tempo_timing);
     let chans = crate::merlin::keyrec::Channels::new(bank, cfg);
     let mut states: Vec<Option<S>> = sub_keys.iter().map(|k| par.map(|(make, _)| make(k))).collect();
-    let mut subs: Vec<(Pairing, TempoClock)> = sub_keys.into_iter().map(|k| (Pairing::new(k, chans.clone(), pre.cuts.clone()), clock0.clone())).collect();
+    let mut subs: Vec<(Pairing, TempoClock)> = sub_keys
+        .into_iter()
+        .map(|k| {
+            let by_track = cfg.merlin_km_track_pairing.then(|| ByTrack::new(&k, pre.header.tracks.len(), pre.offs_only.clone()));
+            (Pairing { by_track, ..Pairing::new(k, chans.clone(), pre.cuts.clone(), pre.glides.clone()) }, clock0.clone())
+        })
+        .collect();
     let ends = pre.windows(keys, opts.window_notes);
     let note = par.map(|(_, f)| f);
     let spent = [std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0), std::sync::atomic::AtomicU64::new(0)];
@@ -1355,7 +2276,7 @@ fn extract_core<S: Send, F: Fn(&mut S, Note) + Sync>(
         spent[i].fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
     };
     let mut walk = pre.ctl_walk();
-    // [53]
+    // [95]
     let (filled_tx, filled_rx) = std::sync::mpsc::sync_channel::<ReadBufs>(STAGE_AHEAD);
     let (merged_tx, merged_rx) = std::sync::mpsc::sync_channel::<MergeBufs>(STAGE_AHEAD);
     let (paired_tx, paired_rx) = std::sync::mpsc::sync_channel::<(Vec<Vec<Note>>, Option<u64>)>(STAGE_AHEAD);
@@ -1371,18 +2292,27 @@ fn extract_core<S: Send, F: Fn(&mut S, Note) + Sync>(
     let (ends, sub_of, bytes, shared, clocked) = (&ends, &sub_of, &bytes, &shared, &clocked);
     let (running, run_workers) = (&mut subs, &mut workers);
     let (read_secs, peak_window, pair_secs, after_secs) = std::thread::scope(|scope| -> Result<(f64, usize, f64, f64)> {
+        // [96]
         let reading = scope.spawn(move || {
             let mut secs = 0.0;
             for &end in ends {
                 let Ok(mut b) = read_free.recv() else { break };
                 let t = std::time::Instant::now();
-                run_workers.par_iter_mut().zip(b.par_iter_mut()).for_each(|(w, b)| w.fill(end, sub_of, b, bytes, shared));
+                let watch = pre.watch.as_deref();
+                let every = u64::from(cfg.merlin_told_events.max(1));
+                let whole = run_workers.par_iter_mut().zip(b.par_iter_mut()).all(|(w, b)| w.fill(end, sub_of, b, bytes, shared, (watch, every)));
+                if !whole {
+                    return None;
+                }
+                if let Some(w) = watch {
+                    w.extracted();
+                }
                 secs += t.elapsed().as_secs_f64();
                 if filled_tx.send(b).is_err() {
                     break;
                 }
             }
-            secs
+            Some(secs)
         });
         let merging = scope.spawn(move || {
             let mut peak = 0;
@@ -1407,7 +2337,7 @@ fn extract_core<S: Send, F: Fn(&mut S, Note) + Sync>(
                 let ctls = walk.window(end)?;
                 let t = std::time::Instant::now();
                 running.par_iter_mut().zip(m.par_iter()).for_each(|((pair, clock), (notes, _))| pair_window(bank, pair, clock, ctls, notes));
-                // [54]
+                // [97]
                 let mut frontier = None;
                 if flush && w + 1 < ends.len() {
                     running.iter_mut().for_each(|(pair, _)| pair.flush_out());
@@ -1462,8 +2392,12 @@ fn extract_core<S: Send, F: Fn(&mut S, Note) + Sync>(
             }
             bail!("stopped");
         }
+        // A stop inside the last window leaves nothing after it to notice.
+        let Some(read_secs) = reading.join().expect("no stage panics") else {
+            return Err(crate::merlin::progress::Cancelled.into());
+        };
         let pair_secs = pairing.join().expect("no stage panics")?;
-        Ok((reading.join().expect("no stage panics"), merging.join().expect("no stage panics"), pair_secs, after_secs))
+        Ok((read_secs, merging.join().expect("no stage panics"), pair_secs, after_secs))
     })?;
     st.windows = ends.len();
     st.read_secs += read_secs;
@@ -1471,7 +2405,7 @@ fn extract_core<S: Send, F: Fn(&mut S, Note) + Sync>(
     st.pair_secs = pair_secs;
     st.after_secs = after_secs;
     [st.merge_secs, st.match_secs, st.sink_secs] = spent.map(|n| n.into_inner() as f64 / 1e9);
-    // [55]
+    // [98]
     let eof = match pre.last_tick {
         Some(t) => frame_of(&subs[0].1, t) / cfg.block_frames as u64 * cfg.block_frames as u64,
         None => 0,
@@ -1508,7 +2442,7 @@ fn frame_of(clock: &TempoClock, tick: u64) -> u64 {
     }
 }
 
-/// `frame_of`, remembering the last tick: nearly every event of black MIDI is \[56\]
+/// `frame_of`, remembering the last tick: nearly every event of black MIDI is \[99\]
 fn frame_now(clock: &mut TempoClock, tick: u64) -> u64 {
     let f = clock.frame_at_cached(tick);
     if f < 0.0 {
@@ -1518,7 +2452,7 @@ fn frame_now(clock: &mut TempoClock, tick: u64) -> u64 {
     }
 }
 
-/// One window through one pairing: its notes and the window's controllers, \[57\]
+/// One window through one pairing: its notes and the window's controllers, \[100\]
 fn pair_window(bank: &Bank, pair: &mut Pairing, clock: &mut TempoClock, ctls: &[CtlEv], notes: &[NoteEv]) {
     let (mut ci, mut ni) = (0usize, 0usize);
     loop {
@@ -1556,9 +2490,9 @@ fn pair_window(bank: &Bank, pair: &mut Pairing, clock: &mut TempoClock, ctls: &[
             ni += 1;
             let f = frame_now(clock, n.at.tick);
             if n.vel == 0 {
-                pair.note_offs(n.ch, n.key, f, n.count);
+                pair.note_offs(n.ch, n.key, f, n.count, n.at.track);
             } else {
-                pair.note_on(n.ch, n.key, n.vel, f, n.count);
+                pair.note_on(n.ch, n.key, n.vel, f, n.count, n.at);
             }
         }
     }
@@ -1576,7 +2510,7 @@ mod tests {
         }
     }
 
-    /// The merge is a stable sort by tick over the buffers laid end to end, \[58\]
+    /// The merge is a stable sort by tick over the buffers laid end to end, \[101\]
     #[test]
     fn a_warp_is_the_integral_of_its_pitch() {
         let mut w = Warp::default();
@@ -1636,7 +2570,7 @@ mod tests {
         }
     }
 
-    /// Runs on disk and what stayed in memory merge into the stream's order, \[59\]
+    /// Runs on disk and what stayed in memory merge into the stream's order, \[102\]
     #[test]
     fn controllers_on_disk_walk_in_stream_order() {
         let mut rng = Lcg(5);

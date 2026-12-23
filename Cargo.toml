@@ -1,6 +1,6 @@
 [package]
 name = "kestrel"
-version = "1.4.0"
+version = "1.5.0"
 edition = "2021"
 rust-version = "1.88"
 authors = ["thtstickyboi"]
@@ -79,8 +79,9 @@ serde_json = "1"
 unicode-width = "0.2"
 # `static-dxc` links Microsoft's DXC into the executable for the DX12 backend,
 # on Windows x64 only; the build downloads its prebuilt library. wgpu's default,
-# FXC, cannot compile these shaders.
-wgpu = { version = "27", features = ["static-dxc"] }
+# FXC, cannot compile these shaders. The features are wgpu's defaults without
+# the browser's and `gles`, so nothing of Kestrel's loads an OpenGL driver.
+wgpu = { version = "27", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "dx12", "metal", "static-dxc"] }
 
 # Two users, the only two modules with `unsafe` besides the GPU buffer
 # mapping: the VRAM fetcher, `src/gpu/vram.rs` (DXGI for an adapter's memory

@@ -33,6 +33,9 @@ say why. FalconEye records that, so the next report has an answer in it.
   folder can't be written, `%LOCALAPPDATA%\Kestrel\logs` (on Linux and
   macOS, `~/.local/state/kestrel/logs`). `KESTREL_LOG_DIR` picks another
   folder. The newest 100 are kept; older ones are deleted.
+- **A Merlin render with `--log` and `--profile`** also writes a
+  `.merlin.jsonl` file beside its log, the same information as data: stages,
+  each key's passes and timings, and how the render ended.
 - **What's in it:**
   - the Kestrel version, the settings you rendered with, and the MIDI and
     soundfont files with their sizes;
@@ -68,7 +71,9 @@ the render is gone.
   itself, and how far into it. The watcher reads that from the list of
   files loaded into its render, while the crashed render waits.
 - **For a crash, or a render that stopped finishing blocks for a minute,** it
-  also writes `<log> CRASH.txt` or `<log> HANG.txt`. That holds:
+  also writes `<log> CRASH.txt` or `<log> HANG.txt`. (A Merlin render does
+  nearly all its work before its first block, so any progress it makes
+  counts there: stages, keys, notes read.) That holds:
   - when the log and Windows' records show the graphics driver was reset, a
     short paragraph at the top saying so, and what helps, with your Windows
     graphics timeout settings. (A driver reset can end the process with an

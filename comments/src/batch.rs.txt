@@ -113,8 +113,8 @@
     /// large piano costs ten seconds.
 
 [15] src/batch.rs:368
-/// How the files of a batch are scanned for a note key over 127, which is how
-/// a file says it is written for the 31-EDO template.
+/// How the files of a batch are scanned for the 31-EDO template: a note key
+/// over 127 and a scale/octave tuning message (`midi::written_for_31edo`).
 
 [16] src/batch.rs:396
 /// A batch does not render files written for the 31-EDO template, for now.

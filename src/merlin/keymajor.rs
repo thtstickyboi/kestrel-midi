@@ -14,6 +14,7 @@ use crate::merlin::plan::{FilterKey, ReleaseBuckets, Table, WaveKey};
 use crate::voice::SpawnCmd;
 use anyhow::{Context, Result};
 use crate::merlin::progress::MerlinProgress;
+use crate::merlin::telemetry::{self, Telemetry};
 use bytemuck::Zeroable;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -26,28 +27,40 @@ const MAX_KERNEL_GAIN: f64 = 16.0;
 /// The device's filter buses, which set the window: `filters * (window + \[3\]
 const BUS_BYTES: u64 = 1536 << 20;
 
+/// What one run of a key's buses may take, past which the records of the \[4\]
+const SPLIT_BYTES: u64 = 2047 << 20;
+
+/// `SPLIT_BYTES`, or what `cfg` sets in its place.
+fn split_bytes(cfg: &Config) -> u64 {
+    if cfg.merlin_km_split_bytes == 0 {
+        SPLIT_BYTES
+    } else {
+        cfg.merlin_km_split_bytes
+    }
+}
+
 /// The longest window, in frames.
 const WINDOW_MAX: usize = 1 << 20;
 
-/// Sustains kept on the host from one window to the next, so a waveform heard \[4\]
+/// Sustains kept on the host from one window to the next, so a waveform heard \[5\]
 const SUSTAIN_CACHE_BYTES: usize = 1 << 30;
 
-/// Slices read and planned side by side, at most, before they are handed over \[5\]
+/// Slices read and planned side by side, at most, before they are handed over \[6\]
 const PLAN_BATCH: usize = 16;
 
-/// The most records planned side by side: what a window's planning holds at \[6\]
+/// The most records planned side by side: what a window's planning holds at \[7\]
 const BATCH_RECORDS: usize = 4 << 20;
 
-/// The most of one key's records in one plan, `Config::merlin_km_slice_records`'s \[7\]
+/// The most of one key's records in one plan, `Config::merlin_km_slice_records`'s \[8\]
 pub const SLICE_RECORDS: usize = 1 << 20;
 
 /// Windows of one key prepared side by side before they go to the device.
 const WINDOWS_AHEAD: usize = 1024;
 
-/// Bytes of prepared windows the parsed render hands the device's thread \[8\]
+/// Bytes of prepared windows the parsed render hands the device's thread \[9\]
 pub const AHEAD_BYTES: u64 = 512 << 20;
 
-/// What the packing thread has handed the device's thread and the device has \[9\]
+/// What the packing thread has handed the device's thread and the device has \[10\]
 struct Ahead {
     /// Bytes held, and whether the device's thread is gone.
     state: std::sync::Mutex<(u64, bool)>,
@@ -65,7 +78,7 @@ impl Ahead {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Wait for room for `bytes` and take it. Always room when nothing is held, \[10\]
+    /// Wait for room for `bytes` and take it. Always room when nothing is held, \[11\]
     fn reserve(&self, bytes: u64) -> bool {
         let mut st = self.lock();
         loop {
@@ -94,7 +107,7 @@ impl Ahead {
     }
 }
 
-/// Closes an `Ahead` when dropped, so the device's thread closes it whether it \[11\]
+/// Closes an `Ahead` when dropped, so the device's thread closes it whether it \[12\]
 struct CloseOnDrop(Arc<Ahead>);
 
 impl Drop for CloseOnDrop {
@@ -103,7 +116,7 @@ impl Drop for CloseOnDrop {
     }
 }
 
-/// Sustains longer than this are rendered on the host rather than by the \[12\]
+/// Sustains longer than this are rendered on the host rather than by the \[13\]
 const CPU_LONG_FRAMES: usize = 1 << 18;
 
 /// `Config::merlin_km_pool_frames`'s default: 640 MiB.
@@ -124,14 +137,22 @@ pub const STREAM_HELD: u32 = 40 << 20;
 /// Records a binning run takes, side by side with the others.
 const BIN_RUN: usize = 1 << 18;
 
-/// Marks a sustain segment's entry in `plan_key`, whose release buckets are \[13\]
+/// Marks a sustain segment's entry in `plan_key`, whose release buckets are \[14\]
 const SEGMENT: u32 = 1 << 31;
 
-/// Records of a key the parsed render plans and packs side by side at once, \[14\]
+/// `p` with its envelope flat at one from the first frame: full level at once \[15\]
+fn flat_envelope(p: &RegionParams) -> RegionParams {
+    RegionParams { attack_rate: 2.0, attack_end: 1.0, decay_coef: 1.0, decay_target: 1.0, sustain: 1.0, ..*p }
+}
+
+/// An entry key's flag for a continuation's kernel, released at the splice \[16\]
+const SPLICE: u32 = 1 << 30;
+
+/// Records of a key the parsed render plans and packs side by side at once, \[17\]
 const KEY_BATCH_RECORDS: usize = 8 << 20;
 
 
-/// The constants time-major merlin derives from the bank and the config, which \[15\]
+/// The constants time-major merlin derives from the bank and the config, which \[18\]
 #[derive(Clone, Copy, Debug)]
 pub struct Shape {
     /// The partition a kernel's length is rounded up to.
@@ -141,12 +162,12 @@ pub struct Shape {
     /// The longest release a kernel holds.
     pub tail_cap: usize,
     pub buckets: ReleaseBuckets,
-    /// Frames of a sustain segment, a whole number of partitions: zero on the \[16\]
+    /// Frames of a sustain segment, a whole number of partitions: zero on the \[19\]
     pub seg: u32,
 }
 
 impl Shape {
-    /// As `MerlinSynth::new` sets them, less the cap one storage binding puts \[17\]
+    /// As `MerlinSynth::new` sets them, less the cap one storage binding puts \[20\]
     pub fn new(cfg: &Config, bank: &Bank) -> Self {
         let p = (cfg.block_frames as usize).min(2048);
         let tails: Vec<usize> =
@@ -171,7 +192,7 @@ impl Shape {
         Self { p, lags: deepest.div_ceil(p).max(1), tail_cap, buckets, seg }
     }
 
-    /// Whole segments of a body `frames` long, for a note whose gain holds \[18\]
+    /// Whole segments of a body `frames` long, for a note whose gain holds \[21\]
     fn segments(&self, frames: u32, r: &RunRec, cut: bool) -> u32 {
         if self.seg == 0 || cut || r.gain != r.gain_end {
             0
@@ -192,27 +213,31 @@ impl Shape {
     }
 }
 
-/// What a note of one voice needs that does not depend on how long it is held: \[19\]
+/// What a note of one voice needs that does not depend on how long it is held: \[22\]
 #[derive(Clone, Copy)]
 struct VoiceInfo {
     filter: u32,
+    /// The voice's filter group when its filter moves (`MovingFilter`), 0 when \[23\]
+    fgroup: u8,
     tail: usize,
     flat: u32,
     r: f32,
     wave: WaveKey,
 }
 
-/// One waveform of a key: what its sustain is rendered from, and how much of it \[20\]
+/// One waveform of a key: what its sustain is rendered from, and how much of it \[24\]
 struct Wave {
     cmd: SpawnCmd,
     params: RegionParams,
+    /// Its attack and decay changes, replayed when it is rendered.
+    env: crate::merlin::kernel::EnvSched,
     need: usize,
     /// The waveform by value, which the sustain cache is keyed on.
     key: WaveKey,
 }
 
 impl Wave {
-    /// Sustains it takes in the pool: its left and right, end to end, for one \[21\]
+    /// Sustains it takes in the pool: its left and right, end to end, for one \[25\]
     fn channels(&self) -> usize {
         1 + usize::from(self.key.smp_base_r != self.key.smp_base)
     }
@@ -280,7 +305,7 @@ pub struct Counts {
 /// Sustains by waveform, and the bytes they hold.
 type SustainCache = (FxHashMap<WaveKey, Arc<Vec<f32>>>, usize);
 
-/// The renderer. Holds what is shared across keys: the filters in first-seen \[22\]
+/// The renderer. Holds what is shared across keys: the filters in first-seen \[26\]
 pub struct KeyMajorCpu {
     cfg: Config,
     bank: Arc<Bank>,
@@ -288,12 +313,14 @@ pub struct KeyMajorCpu {
     nofilter: Arc<Vec<RegionParams>>,
     filters: Table<FilterKey>,
     filter_coef: Vec<Option<[f32; 4]>>,
-    /// The convolution on the device, in place of adding every kernel frame \[23\]
+    /// For each filter that moves, its resting `[cutoff cents, resonance cB, \[27\]
+    filter_move: Vec<Option<[f32; 3]>>,
+    /// The convolution on the device, in place of adding every kernel frame \[28\]
     gpu: Option<crate::merlin::kmgpu::KmGpu>,
-    /// Sustain renders by waveform, inside `SUSTAIN_CACHE_BYTES`. \[24\]
+    /// Sustain renders by waveform, inside `SUSTAIN_CACHE_BYTES`. \[29\]
     sustains: std::sync::Mutex<SustainCache>,
     pub counts: Counts,
-    /// The voice rows taken on so far, and what each needs, for the streamed \[25\]
+    /// The voice rows taken on so far, and what each needs, for the streamed \[30\]
     voices: Vec<VoiceDesc>,
     infos: Vec<VoiceInfo>,
     begun: bool,
@@ -310,6 +337,7 @@ impl KeyMajorCpu {
             nofilter,
             filters: Table::default(),
             filter_coef: Vec::new(),
+            filter_move: Vec::new(),
             gpu: None,
             sustains: std::sync::Mutex::new((FxHashMap::default(), 0)),
             counts: Counts::default(),
@@ -336,23 +364,46 @@ impl KeyMajorCpu {
 
     fn voice_info(&mut self, v: &VoiceDesc) -> VoiceInfo {
         let p = &v.params;
-        let coef = crate::merlin::plan::bus_filter(p, self.cfg.merlin_filter_cents);
-        let filter = self.filters.intern(FilterKey::of(coef));
-        if filter as usize == self.filter_coef.len() {
-            self.filter_coef.push(coef);
-        }
+        let (filter, fgroup) = match v.moving {
+            Some(m) => {
+                let sr = self.cfg.sample_rate as f32;
+                let rest = crate::merlin::plan::snap_rest(m.rest, self.cfg.merlin_filter_cents, sr as f64);
+                let filter = self.filters.intern(FilterKey::moving(rest));
+                if filter as usize == self.filter_coef.len() {
+                    let (b0, b1, a1, a2) = crate::bank::biquad_lowpass(crate::bank::cents_to_hz(rest[0]), rest[1], sr);
+                    self.filter_coef.push(Some([b0, b1, a1, a2]));
+                    self.filter_move.push(Some(rest));
+                }
+                (filter, m.group)
+            }
+            None => {
+                let coef = crate::merlin::plan::bus_filter(p, self.cfg.merlin_filter_cents);
+                let filter = self.filters.intern(FilterKey::of(coef));
+                if filter as usize == self.filter_coef.len() {
+                    self.filter_coef.push(coef);
+                    self.filter_move.push(None);
+                }
+                (filter, 0)
+            }
+        };
         let raw = crate::merlin::kernel::release_frames(p, &self.cfg);
         VoiceInfo {
             filter,
+            fgroup,
             tail: raw.min(self.shape.tail_cap),
-            flat: crate::merlin::kernel::flat_from(p, &self.cfg) as u32,
+            // [31]
+            flat: (crate::merlin::kernel::flat_from(p, &self.cfg).max(if v.env.n == 0 {
+                0
+            } else {
+                crate::merlin::kernel::env_sched(p, &v.env, &self.cfg, 120 * self.cfg.sample_rate as usize).1.unwrap_or(0)
+            })) as u32,
             r: p.release_coef,
-            // [26]
-            wave: WaveKey { smp_base_r: v.smp_base_r, ..WaveKey::new(&v.cmd, p, v.menv.as_ref()) },
+            // [32]
+            wave: WaveKey { smp_base_r: v.smp_base_r, env_sched: v.env.key(), ..WaveKey::new(&v.cmd, p, v.menv.as_ref()) },
         }
     }
 
-    /// Render every note the bucket pass filed, here, the whole song as one \[27\]
+    /// Render every note the bucket pass filed, here, the whole song as one \[33\]
     pub fn render(&mut self, pass: &mut BucketPass) -> Result<Vec<f32>> {
         let t = std::time::Instant::now();
         let voices: Vec<VoiceDesc> = pass.voices().to_vec();
@@ -372,10 +423,12 @@ impl KeyMajorCpu {
     fn log_summary(&self, cfg: &Config, windows: u64, frames: usize, carry: usize) {
         let c = &self.counts;
         if let Some(g) = self.gpu_profile() {
+            // [34]
+            let (whose, uploads) = if cfg.merlin_key_parse { ("in the device thread's host time", "host staging throttle") } else { ("on the device", "waiting on uploads") };
             log::info!(
                 "merlin key-major: {windows} window(s) of {frames} frames, {carry}-frame carry, {} filter buses; \
-                 on the device {:.2}s handing keys over and {:.2}s ending windows -- kernel spectra {:.2}s, \
-                 convolution {:.2}s (of it direct {:.2}s), heads {:.2}s, waiting on uploads {:.2}s, biquads, \
+                 {whose} {:.2}s handing keys over and {:.2}s ending windows -- kernel spectra {:.2}s, \
+                 convolution {:.2}s (of it direct {:.2}s), heads {:.2}s, {uploads} {:.2}s, biquads, \
                  mix and readback {:.2}s; {} transforms in {} chunks for {} (block, entry) pairs in {} blocks, \
                  {} impulses direct in {} (page, bus) items, {} head pieces in {} (page, bus) items",
                 self.filter_coef.len(),
@@ -420,7 +473,7 @@ impl KeyMajorCpu {
         );
     }
 
-    /// Take on voice rows the pass has made, their filters interned in voice \[28\]
+    /// Take on voice rows the pass has made, their filters interned in voice \[35\]
     fn add_voices(&mut self, new: Vec<VoiceDesc>) -> Result<()> {
         for v in new {
             let info = self.voice_info(&v);
@@ -434,13 +487,13 @@ impl KeyMajorCpu {
         Ok(())
     }
 
-    /// One sealed window of `key`, the current key, on the device, added into \[29\]
+    /// One sealed window of `key`, the current key, on the device, added into \[36\]
     fn render_window(&mut self, sw: &SealedWindow, key: usize, frames: usize, carry: usize) -> Result<()> {
         let w0 = sw.index * frames as u64;
         let w1 = w0 + frames as u64;
         self.render_slices(sw.key_len(key) as usize, w0, frames, carry, |sh, cfg, nf, voices, infos, lo, hi| {
             let recs = sw.key_records_between(key, lo, hi)?;
-            Ok(Self::plan_key(sh, cfg, nf, recs.chunks().into_iter().flatten().map(|r| (*r, NO_CUT)), voices, infos, w0, w1))
+            Ok(Self::plan_key(sh, cfg, nf, recs.chunks().into_iter().flatten().map(|r| (*r, NO_CUT, NO_SPLICE)), voices, infos, w0, w1))
         })
     }
 
@@ -454,7 +507,7 @@ impl KeyMajorCpu {
         Ok(())
     }
 
-    /// A window's `n` records of the current key, planned by `plan` a slice \[30\]
+    /// A window's `n` records of the current key, planned by `plan` a slice \[37\]
     fn render_slices<F>(&mut self, n: usize, w0: u64, frames: usize, carry: usize, plan: F) -> Result<()>
     where
         F: Fn(Shape, &Config, usize, &[VoiceDesc], &[VoiceInfo], usize, usize) -> Result<KeyPlan> + Sync,
@@ -470,7 +523,7 @@ impl KeyMajorCpu {
         Ok(())
     }
 
-    /// A window's `n` records of the current key, planned by `plan` a slice \[31\]
+    /// A window's `n` records of the current key, planned by `plan` a slice \[38\]
     fn prepare<F>(&self, pc: &crate::merlin::kmgpu::PackCfg, n: usize, w0: u64, frames: usize, plan: F) -> Result<Prepared>
     where
         F: Fn(Shape, &Config, usize, &[VoiceDesc], &[VoiceInfo], usize, usize) -> Result<KeyPlan> + Sync,
@@ -504,7 +557,7 @@ impl KeyMajorCpu {
     }
 
 
-    /// The next key: its buses and filter state clear. The voice rows and the \[32\]
+    /// The next key: its buses and filter state clear. The voice rows and the \[39\]
     fn start_key(&mut self) -> Result<()> {
         if self.begun {
             self.gpu.as_mut().context("no device")?.start_key()?;
@@ -512,7 +565,7 @@ impl KeyMajorCpu {
         Ok(())
     }
 
-    /// One key's plan for the window, packed for the device with pools of its \[33\]
+    /// One key's plan for the window, packed for the device with pools of its \[40\]
     fn pack_plan(&self, plan: &KeyPlan, w0: u64, frames: usize, pc: &crate::merlin::kmgpu::PackCfg, counts: &mut Counts) -> Result<(Option<Vec<f32>>, crate::merlin::kmgpu::Packed)> {
         let t = std::time::Instant::now();
         let (sustains, kernels) = self.build(plan, counts)?;
@@ -524,7 +577,7 @@ impl KeyMajorCpu {
             at_wave.push((at, s.len() as u32));
             at += s.len() as u32;
         }
-        let ident: Vec<u32> = (0..self.filter_coef.len() as u32).collect();
+        let ident = Slots::identity(self.filter_coef.len());
         let (ins, heads) = pieces(plan, w0, frames, &at_wave, &ident);
         let ks: Vec<&[f32]> = kernels.iter().map(|k| &k[..]).collect();
         let mut pool: Vec<f32> = sustains.iter().flat_map(|s| s.iter().copied()).collect();
@@ -534,7 +587,7 @@ impl KeyMajorCpu {
         Ok((Some(pool), packed))
     }
 
-    /// Pass one over a key: every window planned, only for the waveforms and \[34\]
+    /// Pass one over a key: every window planned, only for the waveforms and \[41\]
     fn plan_windows(&self, kr: &KeyRecs, by_window: &[Vec<Vec<u32>>], first: u64, frames: usize) -> Vec<Vec<KeyPlan>> {
         let (sh, cfg, nf) = (self.shape, &self.cfg, self.filter_coef.len());
         let (voices, infos) = (&self.voices, &self.infos);
@@ -547,7 +600,7 @@ impl KeyMajorCpu {
                     .map(|c| {
                         let recs = c.iter().map(|&i| {
                             let r = &kr.recs[i as usize];
-                            (kr.run(r), kr.cut_after(r))
+                            (kr.run(r), kr.cut_after(r), kr.splice(r))
                         });
                         Self::plan_key(sh, cfg, nf, recs, voices, infos, w0, w0 + frames as u64)
                     })
@@ -560,7 +613,7 @@ impl KeyMajorCpu {
     fn key_pools(&self, parts: &[WindowPart]) -> Result<KeyPools> {
         let t = std::time::Instant::now();
         let (sh, cfg) = (self.shape, &self.cfg);
-        // [35]
+        // [42]
         let mut waves: FxHashMap<WaveKey, usize> = FxHashMap::default();
         let mut wave_list: Vec<Wave> = Vec::new();
         let mut entries: FxHashMap<EntryKey, usize> = FxHashMap::default();
@@ -596,27 +649,30 @@ impl KeyMajorCpu {
             anyhow::bail!("one waveform's sustain ({} MiB) passes one binding's 2047 MiB", total >> 18);
         }
         let build = {
-            // [36]
+            // [43]
             type RowCopy = (Vec<RegionParams>, FxHashMap<usize, RegionParams>);
             type Set = (Option<RowCopy>, Vec<(crate::voice::SpawnCmd, usize)>, Vec<u64>);
             let mut sets: Vec<Set> = vec![(None, Vec::new(), Vec::new())];
-            // [37]
+            // [44]
             use crate::merlin::gpubuild::{direct_ok, DirectJob};
+            // [45]
+            let framewise = |wv: &Wave| direct_ok(&wv.cmd, &wv.params) && wv.env.n == 0;
             let direct: Vec<DirectJob> = wave_list
                 .iter()
                 .zip(&at)
-                .filter(|(wv, _)| direct_ok(&wv.cmd, &wv.params))
+                .filter(|(wv, _)| framewise(wv))
                 .flat_map(|(wv, &a)| wv.channel_cmds(a, wv.need.max(1)).into_iter().map(|(cmd, a)| DirectJob { cmd, params: wv.params, frames: wv.need.max(1), at: a as u64 }))
                 .collect();
-            // [38]
+            // [46]
+            let on_cpu = |wv: &Wave| (wv.need.max(1) > CPU_LONG_FRAMES || wv.cmd.flags > crate::porta::FLAG_BITS || wv.env.n > 0) && !framewise(wv);
             let cpu: Vec<(u64, Vec<f32>)> = wave_list
                 .par_iter()
                 .zip(at.par_iter())
-                .filter(|(wv, _)| wv.need.max(1) > CPU_LONG_FRAMES && !direct_ok(&wv.cmd, &wv.params))
+                .filter(|(wv, _)| on_cpu(wv))
                 .flat_map(|(wv, &a)| wv.channel_cmds(a, wv.need.max(1)).into_par_iter().map(move |(cmd, a)| Ok((a as u64, self.render_sustain(&Wave { cmd, ..*wv }, wv.need.max(1))?))))
                 .collect::<Result<_>>()?;
             for (wv, &a) in wave_list.iter().zip(&at) {
-                if wv.need.max(1) > CPU_LONG_FRAMES || direct_ok(&wv.cmd, &wv.params) {
+                if on_cpu(wv) || framewise(wv) {
                     continue;
                 }
                 let cmd = wv.cmd;
@@ -664,7 +720,7 @@ impl KeyMajorCpu {
             let stereo = (wave_list[i].channels() as u32 - 1) << 31;
             kp.wave_at.insert(*wk, (at[i], lens[i] as u32 | stereo));
         }
-        // [39]
+        // [47]
         for (ek, &i) in &entries {
             let (w, e) = &entry_list[i];
             let wv = &wave_list[*w];
@@ -690,8 +746,8 @@ impl KeyMajorCpu {
         Ok(kp)
     }
 
-    /// Pass two over a run of a key's windows: pass one's plans, each part's \[40\]
-    fn prepare_key(&self, pc: &crate::merlin::kmgpu::PackCfg, kp: &KeyPools, parts: Vec<WindowPart>, frames: usize, slot: &[u32], mut send: impl FnMut(Prepared) -> bool) -> Result<bool> {
+    /// Pass two over a run of a key's windows: pass one's plans, each part's \[48\]
+    fn prepare_key(&self, pc: &crate::merlin::kmgpu::PackCfg, kp: &KeyPools, parts: Vec<WindowPart>, frames: usize, slot: &Slots, mut send: impl FnMut(Prepared) -> bool) -> Result<bool> {
         let held_of = |w: &WindowPart| w.plans.iter().map(|p| p.groups.iter().map(|(_, g)| g.impulses.len() + g.stopped.len() + g.heads.len()).sum::<usize>()).sum::<usize>();
         let mut parts = parts.into_iter().peekable();
         while parts.peek().is_some() {
@@ -728,7 +784,7 @@ impl KeyMajorCpu {
         Ok(true)
     }
 
-    /// One slice's plan packed against the key's pools, and what it counted. \[41\]
+    /// One slice's plan packed against the key's pools, and what it counted. \[49\]
     fn pack_slice(
         &self,
         pc: &crate::merlin::kmgpu::PackCfg,
@@ -736,7 +792,7 @@ impl KeyMajorCpu {
         w0: u64,
         frames: usize,
         plan: KeyPlan,
-        slot: &[u32],
+        slot: &Slots,
     ) -> Result<(Counts, Option<crate::merlin::kmgpu::Packed>)> {
         let mut counts = Counts::default();
         counts.add_plan(plan.counts);
@@ -751,7 +807,7 @@ impl KeyMajorCpu {
         Ok((counts, Some(packed)))
     }
 
-    /// One waveform rendered through the filterless table with the voice's \[42\]
+    /// One waveform rendered through the filterless table with the voice's \[50\]
     fn render_sustain(&self, wv: &Wave, frames: usize) -> Result<Vec<f32>> {
         let row = wv.cmd.params as usize;
         let mut own = wv.params;
@@ -764,16 +820,16 @@ impl KeyMajorCpu {
             *t.get_mut(row).context("a voice names a params row the bank does not have")? = own;
             Arc::new(t)
         };
-        Ok(Kernel::from_cmd(&self.cfg, &self.bank, &wv.cmd, frames, Some(&table))?.sustain)
+        Ok(Kernel::from_cmd_sched(&self.cfg, &self.bank, &wv.cmd, frames, &table, &wv.env)?.sustain)
     }
 
-    /// One key's notes that reach `[w0, w1)`: their waveforms, the entries \[43\]
+    /// One key's notes that reach `[w0, w1)`: their waveforms, the entries \[51\]
     #[allow(clippy::too_many_arguments)]
     fn plan_key(
         sh: Shape,
         cfg: &Config,
         filters: usize,
-        recs: impl Iterator<Item = (RunRec, u32)>,
+        recs: impl Iterator<Item = (RunRec, u32, (u32, f32))>,
         voices: &[VoiceDesc],
         infos: &[VoiceInfo],
         w0: u64,
@@ -784,18 +840,23 @@ impl KeyMajorCpu {
         let mut entries: FxHashMap<(u32, u32), u32> = FxHashMap::default();
         let mut entry_list: Vec<Entry> = Vec::new();
         let mut memo: Vec<u32> = vec![u32::MAX; voices.len()];
+        // Each voice's flat-envelope waveform, once a plan reads it.
+        let mut memo_raw: Vec<u32> = vec![u32::MAX; voices.len()];
         let mut group_of: Vec<u32> = vec![u32::MAX; filters];
+        // A gain group's buses, few in a key: `(bus key, group)`.
+        let mut gained_of: Vec<(u32, u32)> = Vec::new();
         let mut groups: Vec<(u32, Group)> = Vec::new();
         let mut counts = PlanCounts::default();
 
-        for (r, cut_after) in recs {
+        for (r, cut_after, (splice_after, splice_gain)) in recs {
             let r = &r;
             let vi = &infos[r.voice as usize];
-            let reach = r.duration as u64 + cfg.steal_fade_frames as u64 + vi.tail as u64 + 1;
+            let spliced = if splice_after == NO_CUT { 0 } else { splice_after as u64 };
+            let reach = r.duration as u64 + cfg.steal_fade_frames as u64 + vi.tail as u64 + 1 + spliced;
             if r.start >= w1 || r.start + reach <= w0 {
                 continue;
             }
-            let ours = r.start >= w0;
+            let ours = r.start >= w0 && splice_after == NO_CUT;
             if ours {
                 counts.notes += r.count as u64;
             }
@@ -822,39 +883,77 @@ impl KeyMajorCpu {
                 if *m == u32::MAX {
                     *m = waves.intern(vi.wave);
                     if *m as usize == wave_list.len() {
-                        wave_list.push(Wave { cmd: v.cmd_for(r), params: *p, need: 0, key: vi.wave });
+                        wave_list.push(Wave { cmd: v.cmd_for(r), params: *p, env: v.env, need: 0, key: vi.wave });
                     }
                 }
                 let wv = &mut wave_list[*m as usize];
                 wv.need = wv.need.max(need);
                 *m
             };
+            let gain_group = (r.flags >> REC_GAIN_SHIFT) as u8;
             let mut group = |groups: &mut Vec<(u32, Group)>| -> usize {
+                if gain_group != 0 || vi.fgroup != 0 {
+                    let b = bus_key(vi.filter, vi.fgroup, gain_group);
+                    if let Some(&(_, g)) = gained_of.iter().find(|x| x.0 == b) {
+                        return g as usize;
+                    }
+                    gained_of.push((b, groups.len() as u32));
+                    groups.push((b, Group { lo: u64::MAX, ..Group::default() }));
+                    return groups.len() - 1;
+                }
                 let g = &mut group_of[vi.filter as usize];
                 if *g == u32::MAX {
                     *g = groups.len() as u32;
-                    groups.push((vi.filter, Group { lo: u64::MAX, ..Group::default() }));
+                    groups.push((bus_key(vi.filter, 0, 0), Group { lo: u64::MAX, ..Group::default() }));
                 }
                 *g as usize
             };
-            // [44]
+            // [52]
+            if splice_after != NO_CUT {
+                let ep = r.duration as u64 + splice_after as u64;
+                let frame = r.start + ep;
+                if frame < w0 || frame >= w1 || ep >= SPLICE as u64 {
+                    continue;
+                }
+                let ep = ep as u32;
+                let depth = vi.tail.div_ceil(sh.p).max(1).min(sh.lags);
+                let w = wave(&mut wave_list, ep as usize + depth * sh.p);
+                let gi = group(&mut groups);
+                let g = &mut groups[gi].1;
+                let next = entry_list.len() as u32;
+                let e = *entries.entry((w, SPLICE | ep)).or_insert(next);
+                if e == next {
+                    entry_list.push(Entry { wave: w, dj: ep, skip: ep, depth: depth as u32 });
+                }
+                let gain = [r.gain_end[0] * splice_gain, r.gain_end[1] * splice_gain];
+                let imp = Impulse { entry: e, frame, gain, weight: r.count };
+                match cut_after.checked_sub(splice_after) {
+                    Some(stop) if cut_after != NO_CUT && (stop as usize) < vi.tail => g.stopped.push((imp, stop)),
+                    _ => g.impulses.push(imp),
+                }
+                g.stopped.push((Impulse { gain: [-gain[0], -gain[1]], ..imp }, 0));
+                g.lo = g.lo.min(frame);
+                g.hi = g.hi.max(frame + (depth * sh.p) as u64);
+                continue;
+            }
+            // [53]
             let seg = sh.seg;
             let segments = |g: &mut Group, entries: &mut FxHashMap<(u32, u32), u32>, entry_list: &mut Vec<Entry>, w: u32, ks: std::ops::Range<u32>| {
                 for k in ks {
                     let next = entry_list.len() as u32;
                     let e = *entries.entry((w, SEGMENT | k)).or_insert(next);
                     if e == next {
-                        // [45]
+                        // [54]
                         entry_list.push(Entry { wave: w, dj: ((k + 1) * seg).max(vi.flat), skip: k * seg, depth: seg / sh.p as u32 });
                     }
                     g.impulses.push(Impulse { entry: e, frame: r.start + (k * seg) as u64, gain: r.gain, weight: r.count });
                 }
             };
 
-            // [46]
+            // [55]
             let held = (dj < d && vi.r > 0.0).then(|| (vi.r as f64).powi(dj as i32 - d as i32));
 
-            // [47]
+            // [56]
             if fade == 0
                 && cfg.release_curve == crate::config::EnvelopeCurve::Exponential
                 && dj < d
@@ -863,7 +962,7 @@ impl KeyMajorCpu {
                 && vi.tail <= u16::MAX as usize
                 && held.is_some_and(|p| p > MAX_KERNEL_GAIN)
             {
-                // [48]
+                // [57]
                 let (release, damp) = if tail_cut { (cut_after, cfg.steal_fade_frames.max(1)) } else { (vi.tail as u32, 0) };
                 let span = d.saturating_add(release).saturating_add(damp);
                 if r.start + span as u64 <= w0 {
@@ -904,9 +1003,10 @@ impl KeyMajorCpu {
             let depth = want.min(sh.lags);
             let jkey = if dj <= d { j } else { u16::MAX };
             let env_ratio = if dj > d {
-                let at_dj = crate::merlin::kernel::env_at(p, cfg, dj);
+                // [58]
+                let at_dj = crate::merlin::kernel::env_at_sched(p, &v.env, cfg, dj);
                 if at_dj > 0.0 {
-                    crate::merlin::kernel::env_at(p, cfg, d.saturating_sub(1)) / at_dj
+                    crate::merlin::kernel::env_at_sched(p, &v.env, cfg, d.saturating_sub(1)) / at_dj
                 } else {
                     1.0
                 }
@@ -920,7 +1020,11 @@ impl KeyMajorCpu {
             let span = d as u64 + fade as u64;
             let fires = fade == 0 && frame >= w0 && frame < w1;
             let heard = r.start + span > w0 && span > from as u64 && r.start + (from as u64) < w1;
-            if !fires && !heard && ks.is_empty() {
+            // [59]
+            let early = (cfg.merlin_km_early_release && fade == 0 && dj > d && vi.r > 0.0 && vi.r < 1.0)
+                .then(|| if tail_cut { dj.min(d.saturating_add(cut_after)) } else { dj })
+                .filter(|&end| end > d && end - d >= cfg.merlin_km_early_min && r.start + (d as u64) < w1 && r.start + end as u64 > w0);
+            if !fires && !heard && ks.is_empty() && early.is_none() {
                 continue;
             }
             let need = if fires { dj as usize + depth * sh.p } else { 0 }
@@ -963,13 +1067,45 @@ impl KeyMajorCpu {
                 });
                 g.hi = g.hi.max(r.start + span);
             }
+            // [60]
+            if let Some(end) = early {
+                let z = r.start + end as u64;
+                {
+                    let s = held.map_or_else(|| sh.buckets.gain(vi.r as f64, dj, d, env_ratio), |p| (p * env_ratio as f64) as f32);
+                    let env_d = crate::merlin::kernel::env_at_sched(p, &v.env, cfg, d.saturating_sub(1));
+                    let w = wave(&mut wave_list, end as usize);
+                    let m = &mut memo_raw[r.voice as usize];
+                    if *m == u32::MAX {
+                        let raw = flat_envelope(p);
+                        let key = WaveKey { smp_base_r: v.smp_base_r, env_sched: [0; 6], ..WaveKey::new(&v.cmd, &raw, v.menv.as_ref()) };
+                        *m = waves.intern(key);
+                        if *m as usize == wave_list.len() {
+                            wave_list.push(Wave { cmd: v.cmd_for(r), params: raw, env: Default::default(), need: 0, key });
+                        }
+                    }
+                    let wr = *m;
+                    wave_list[wr as usize].need = wave_list[wr as usize].need.max(end as usize);
+                    let mut c = d;
+                    while c < end {
+                        let len = (end - c).min(u16::MAX as u32);
+                        let k = (vi.r as f64).powi((c - d) as i32) as f32 * env_d;
+                        let cancel = [-s * r.gain_end[0], -s * r.gain_end[1]];
+                        let rel = [k * r.gain_end[0], k * r.gain_end[1]];
+                        let piece = |wave: u32, rate: f32, gain: [f32; 2]| HeadNote { wave, start: r.start, from: c, d: c, dj: c, r: rate, gain, gain_end: gain, fade: 0, release: len as u16, bus, weight: r.count, env_ratio: 1.0 };
+                        g.heads.push(piece(w, 1.0, cancel));
+                        g.heads.push(piece(wr, vi.r, rel));
+                        c += len;
+                    }
+                    g.hi = g.hi.max(z);
+                }
+            }
             g.lo = g.lo.min(r.start);
         }
         groups.sort_unstable_by_key(|(f, _)| *f);
         KeyPlan { waves: wave_list, entries: entry_list, groups, counts }
     }
 
-    /// A plan's waveforms -- rendered through the filterless table with the \[49\]
+    /// A plan's waveforms -- rendered through the filterless table with the \[61\]
     fn build(&self, plan: &KeyPlan, counts: &mut Counts) -> Result<Built> {
         let cfg = &self.cfg;
         let sh = self.shape;
@@ -989,7 +1125,7 @@ impl KeyMajorCpu {
                 if let Some(s) = had.as_ref().filter(|s| s.len() >= need) {
                     return Ok((s.clone(), false));
                 }
-                // [50]
+                // [62]
                 let frames = need.max(had.as_ref().map_or(0, |s| s.len() * 2));
                 let row = wv.cmd.params as usize;
                 let mut own = wv.params;
@@ -1017,7 +1153,7 @@ impl KeyMajorCpu {
             }
         }
         let sustains: Vec<Arc<Vec<f32>>> = sustains.into_iter().map(|(s, _)| s).collect();
-        // [51]
+        // [63]
         let kernels: Vec<Vec<f32>> = plan
             .entries
             .par_iter()
@@ -1034,10 +1170,10 @@ impl KeyMajorCpu {
         Ok((sustains, kernels))
     }
 
-    /// One key, the whole song, here: plan it, render the waveforms it reads, \[52\]
+    /// One key, the whole song, here: plan it, render the waveforms it reads, \[64\]
     fn render_key_cpu(&mut self, recs: &[RunRec], voices: &[VoiceDesc], infos: &[VoiceInfo], master: &mut Vec<f64>) -> Result<()> {
         let t = std::time::Instant::now();
-        let plan = Self::plan_key(self.shape, &self.cfg, self.filter_coef.len(), recs.iter().map(|r| (*r, NO_CUT)), voices, infos, 0, u64::MAX);
+        let plan = Self::plan_key(self.shape, &self.cfg, self.filter_coef.len(), recs.iter().map(|r| (*r, NO_CUT, NO_SPLICE)), voices, infos, 0, u64::MAX);
         self.counts.add_plan(plan.counts);
         self.counts.plan_secs += t.elapsed().as_secs_f64();
         let t = std::time::Instant::now();
@@ -1052,7 +1188,7 @@ impl KeyMajorCpu {
         let t = std::time::Instant::now();
         for part in plan.groups.chunks(chunk) {
             let outs: Vec<Played> =
-                part.par_iter().map(|(f, g)| play_group(g, &kernels, &sustains, coefs[*f as usize])).collect();
+                part.par_iter().map(|(f, g)| play_group(g, &kernels, &sustains, coefs[(*f >> 16) as usize])).collect();
             for p in outs {
                 self.counts.kernel_frames += p.kernel_frames;
                 self.counts.head_frames += p.head_frames;
@@ -1103,7 +1239,7 @@ struct PlanCounts {
 }
 
 impl KeyPlan {
-    /// This plan cut by waveform, a plan for each of `n` classes of `class_of`: \[53\]
+    /// This plan cut by waveform, a plan for each of `n` classes of `class_of`: \[65\]
     fn split(self, class_of: &FxHashMap<WaveKey, u32>, n: usize) -> Vec<KeyPlan> {
         let cls: Vec<usize> = self.waves.iter().map(|w| class_of[&w.key] as usize).collect();
         let mut out: Vec<KeyPlan> = (0..n).map(|_| KeyPlan { waves: Vec::new(), entries: Vec::new(), groups: Vec::new(), counts: PlanCounts::default() }).collect();
@@ -1141,14 +1277,14 @@ impl KeyPlan {
     }
 }
 
-/// Some of the slices of window `w`, planned; `ends` on the last of them, whose \[54\]
+/// Some of the slices of window `w`, planned; `ends` on the last of them, whose \[66\]
 struct WindowPart {
     w: u64,
     plans: Vec<KeyPlan>,
     ends: bool,
 }
 
-/// A prepared window onto the device, in the order windows are submitted, \[55\]
+/// A prepared window onto the device, in the order windows are submitted, \[67\]
 fn submit(gpu: &mut crate::merlin::kmgpu::KmGpu, p: Prepared) -> Result<(f64, f64)> {
     let t = std::time::Instant::now();
     for (pools, pk) in p.packs {
@@ -1165,7 +1301,7 @@ fn submit(gpu: &mut crate::merlin::kmgpu::KmGpu, p: Prepared) -> Result<(f64, f6
     Ok((put, t.elapsed().as_secs_f64()))
 }
 
-/// A key's sustains for the device's kernel builder: each job's command and \[56\]
+/// A key's sustains for the device's kernel builder: each job's command and \[68\]
 struct PoolBuild {
     tables: Vec<crate::merlin::kmgpu::BuildTable>,
     total: usize,
@@ -1179,20 +1315,22 @@ struct PoolBuild {
 enum Dev {
     /// The buses made, at these filters; the reply is what `pack` reads.
     Begin(Vec<Option<[f32; 4]>>, std::sync::mpsc::SyncSender<Result<crate::merlin::kmgpu::PackCfg>>),
-    /// The next key, with the coefficients of the filters it uses, which \[57\]
+    /// The next key, with the coefficients of the filters it uses, which \[69\]
     StartKey(Vec<Option<[f32; 4]>>, usize),
-    /// The next key, streamed: its filters so far, its windows' frames, and \[58\]
+    /// The next key, streamed: its filters so far, its windows' frames, and \[70\]
     StartStream(Vec<Option<[f32; 4]>>, usize, usize),
     /// A streamed key's buses, as it has met more filters.
     Grow(Vec<Option<[f32; 4]>>),
-    /// The windows that follow are a channel's bent notes.
-    WarpBegin,
+    /// Each bus's gain group, and its moving filter if it has one, after the \[71\]
+    Curves((Vec<u32>, Vec<[f32; 4]>)),
+    /// The windows that follow are a channel's bent notes; with their moving \[72\]
+    WarpBegin(Option<crate::merlin::kmgpu::WarpFilter>),
     /// Those windows read back through this clock, from one `tau` to the other.
     WarpEnd(Arc<crate::merlin::keyparse::Warp>, u64, u64),
     /// The pool for the windows that follow, rendered on the device.
     Build(PoolBuild),
     Window(Prepared),
-    /// The window just before was `index` of `key`: what the progress is told \[59\]
+    /// The window just before was `index` of `key`: what the progress is told \[73\]
     At(u8, u64),
     /// The key's last window was just before.
     KeyDone(u8),
@@ -1205,7 +1343,7 @@ impl Prepared {
     }
 }
 
-/// A window ready for the device: its packs in order, and what preparing it \[60\]
+/// A window ready for the device: its packs in order, and what preparing it \[74\]
 struct Prepared {
     w0: u64,
     /// Each pack, after the pool it reads when the pool is its own.
@@ -1215,7 +1353,7 @@ struct Prepared {
     ends: bool,
 }
 
-/// The pool for a run of a key's windows: its sustains as the device renders them end \[61\]
+/// The pool for a run of a key's windows: its sustains as the device renders them end \[75\]
 struct KeyPools {
     build: PoolBuild,
     wave_at: FxHashMap<WaveKey, (u32, u32)>,
@@ -1236,7 +1374,7 @@ fn part_needs(part: &WindowPart) -> (Vec<WaveKey>, FxHashMap<WaveKey, usize>) {
     (order, need)
 }
 
-/// `part` cut by waveform, for a window that alone needs more than one pool: \[62\]
+/// `part` cut by waveform, for a window that alone needs more than one pool: \[76\]
 fn split_part(part: WindowPart, order: &[WaveKey], need: &FxHashMap<WaveKey, usize>, budget: usize) -> Vec<WindowPart> {
     let (mut class_of, mut class, mut total) = (FxHashMap::default(), 0u32, 0usize);
     for k in order {
@@ -1259,7 +1397,7 @@ fn split_part(part: WindowPart, order: &[WaveKey], need: &FxHashMap<WaveKey, usi
     out
 }
 
-/// Runs of `parts`, in order, each run's waveforms at their longest need within \[63\]
+/// Runs of `parts`, in order, each run's waveforms at their longest need within \[77\]
 fn pool_runs(parts: Vec<WindowPart>, budget: usize) -> Vec<Vec<WindowPart>> {
     let mut runs: Vec<Vec<WindowPart>> = Vec::new();
     let mut run: Vec<WindowPart> = Vec::new();
@@ -1312,15 +1450,15 @@ impl EntryKey {
     }
 }
 
-/// A plan's impulses and head pieces for the window at `w0`, each head reading \[64\]
-fn pieces(plan: &KeyPlan, w0: u64, frames: usize, at_wave: &[(u32, u32)], slot: &[u32]) -> (Vec<crate::merlin::kmgpu::GroupIn>, Vec<crate::merlin::head::Head>) {
+/// A plan's impulses and head pieces for the window at `w0`, each head reading \[78\]
+fn pieces(plan: &KeyPlan, w0: u64, frames: usize, at_wave: &[(u32, u32)], slot: &Slots) -> (Vec<crate::merlin::kmgpu::GroupIn>, Vec<crate::merlin::head::Head>) {
     let mut ins = Vec::with_capacity(plan.groups.len());
     let mut heads: Vec<crate::merlin::head::Head> = Vec::new();
     let mut fold = crate::merlin::head::Fold::default();
     let mut order: Vec<(u64, u32, u32)> = Vec::new();
     for (f, g) in &plan.groups {
         // The key's bus for this filter.
-        let bus = slot[*f as usize];
+        let bus = slot.get(*f);
         let weighed = |i: &Impulse| {
             let w = i.weight as f32;
             (i.entry, i.frame - w0, [i.gain[0] * w, i.gain[1] * w])
@@ -1337,7 +1475,7 @@ fn pieces(plan: &KeyPlan, w0: u64, frames: usize, at_wave: &[(u32, u32)], slot: 
                 })
                 .collect(),
         });
-        // [65]
+        // [79]
         order.clear();
         order.extend(g.heads.iter().enumerate().map(|(i, h)| (h.start, h.wave, i as u32)));
         order.sort_unstable();
@@ -1349,7 +1487,7 @@ fn pieces(plan: &KeyPlan, w0: u64, frames: usize, at_wave: &[(u32, u32)], slot: 
                 _ => fold.run(run.iter().map(|x| &g.heads[x.2 as usize]), w0, frames as u32, &mut heads),
             }
         }
-        // [66]
+        // [80]
         let (mut r, mut log2r) = (f32::NAN, 0u32);
         for piece in &mut heads[first..] {
             (piece.base, piece.cap) = at_wave[piece.base as usize];
@@ -1390,7 +1528,7 @@ impl Counts {
     }
 }
 
-/// One group's output: where it starts, both channels, and the kernel and head \[67\]
+/// One group's output: where it starts, both channels, and the kernel and head \[81\]
 struct Played {
     lo: u64,
     l: Vec<f32>,
@@ -1399,7 +1537,7 @@ struct Played {
     head_frames: u64,
 }
 
-/// One group: every kernel at its impulses and every head correction, in f64 \[68\]
+/// One group: every kernel at its impulses and every head correction, in f64 \[82\]
 fn play_group(g: &Group, kernels: &[Vec<f32>], sustains: &[&[f32]], coef: Option<[f32; 4]>) -> Played {
     let lo = g.lo.min(g.impulses.iter().map(|i| i.frame).min().unwrap_or(u64::MAX));
     let len = (g.hi - lo) as usize;
@@ -1429,7 +1567,7 @@ fn play_group(g: &Group, kernels: &[Vec<f32>], sustains: &[&[f32]], coef: Option
     if let Some(c) = coef {
         let zl = biquad(&mut lf, c);
         let zr = biquad(&mut rf, c);
-        // [69]
+        // [83]
         let (tl, tr) = (ring_out(zl, c), ring_out(zr, c));
         let n = tl.len().max(tr.len());
         lf.extend(tl.iter().copied().chain(std::iter::repeat(0.0)).take(n));
@@ -1438,7 +1576,7 @@ fn play_group(g: &Group, kernels: &[Vec<f32>], sustains: &[&[f32]], coef: Option
     Played { lo, l: lf, r: rf, kernel_frames: kf, head_frames: hf }
 }
 
-/// What a biquad left in state `z` plays with nothing more going in, until the \[70\]
+/// What a biquad left in state `z` plays with nothing more going in, until the \[84\]
 fn ring_out(z: (f32, f32), c: [f32; 4]) -> Vec<f32> {
     let (mut z1, mut z2) = z;
     let mut out = Vec::new();
@@ -1451,7 +1589,7 @@ fn ring_out(z: (f32, f32), c: [f32; 4]) -> Vec<f32> {
     out
 }
 
-/// `head.wgsl`'s `apply`, for a piece clipped from its note's own start: the \[71\]
+/// `head.wgsl`'s `apply`, for a piece clipped from its note's own start: the \[85\]
 fn play_head(h: &Head, a: &[f32], l: &mut [f64], r: &mut [f64], at: usize) -> u64 {
     let mut f = h.f0 as f64;
     let (rr, fade) = (h.r as f64, h.fade as f64);
@@ -1476,7 +1614,7 @@ fn play_head(h: &Head, a: &[f32], l: &mut [f64], r: &mut [f64], at: usize) -> u6
     n as u64
 }
 
-/// `bus.wgsl`'s biquad: transposed direct form II, `b2 == b0`, from rest. \[72\]
+/// `bus.wgsl`'s biquad: transposed direct form II, `b2 == b0`, from rest. \[86\]
 fn biquad(x: &mut [f32], c: [f32; 4]) -> (f32, f32) {
     let (mut z1, mut z2) = (0f32, 0f32);
     for s in x.iter_mut() {
@@ -1492,16 +1630,18 @@ fn biquad(x: &mut [f32], c: [f32; 4]) -> (f32, f32) {
 /// What the bucket pass knows once the file is read.
 #[derive(Clone, Copy)]
 struct PassEnd {
-    /// Blocks its driver committed with events still to come, plus the first \[73\]
+    /// Blocks its driver committed with events still to come, plus the first \[87\]
     stream_blocks: u64,
     driver_stats: crate::driver::DriverStats,
     /// Where the render ends, `BucketPass::end`.
     end: u64,
     /// The most of a group's records in memory at once: the parsed render's.
     peak_records: u64,
+    /// Records rendered in runs after their key's, past `split_bytes`.
+    split_records: u64,
 }
 
-/// The bucket pass through `driver`, to the end of the file. Windowed, every \[74\]
+/// The bucket pass through `driver`, to the end of the file. Windowed, every \[88\]
 fn run_pass_on(
     cfg: &Config,
     bank: Arc<Bank>,
@@ -1534,11 +1674,12 @@ fn run_pass_on(
         driver_stats: driver.stats,
         end: pass.end(),
         peak_records: 0,
+        split_records: 0,
     };
     Ok((pass, end))
 }
 
-/// The per-key render's window and the carry past it, fixed before the file \[75\]
+/// The per-key render's window and the carry past it, fixed before the file \[89\]
 pub fn window_for(cfg: &Config, bank: &Bank) -> (usize, usize) {
     let sh = Shape::new(cfg, bank);
     let carry = crate::merlin::kmgpu::KmGpu::size_for(sh.lags * sh.p);
@@ -1551,7 +1692,7 @@ pub fn window_for(cfg: &Config, bank: &Bank) -> (usize, usize) {
     (frames, carry)
 }
 
-/// The render thread, which runs the whole per-key render: \[76\]
+/// The render thread, which runs the whole per-key render: \[90\]
 fn run_keys(
     cfg: &Config,
     bank: Arc<Bank>,
@@ -1615,13 +1756,13 @@ fn run_keys(
     Ok((master, end))
 }
 
-/// Note-ons a key group of the parsed render holds at most, unless one key \[77\]
+/// Note-ons a key group of the parsed render holds at most, unless one key \[91\]
 const GROUP_NOTE_ONS: u64 = 32 << 20;
 
 /// Records a key group is sized to hold: about 960 MiB at 24 bytes each.
 const GROUP_RECORDS: u64 = 40 << 20;
 
-/// Note-ons a group takes at most, whatever the last one folded to, so a \[78\]
+/// Note-ons a group takes at most, whatever the last one folded to, so a \[92\]
 const GROUP_NOTE_ONS_MAX: u64 = 96 << 20;
 
 /// Some of one key's windows planned, for the packing thread.
@@ -1632,24 +1773,26 @@ struct PlannedKey {
     start: Option<Buses>,
     /// The last of the key: what its log line waits for.
     last: bool,
-    /// A channel's bent notes: on the first of them the windows start adding \[79\]
+    /// A channel's bent notes: on the first of them the windows start adding \[93\]
     warp_begin: bool,
+    /// With `warp_begin`, what the pass's moving filters need (`WarpFilter`).
+    warp_filter: Option<crate::merlin::kmgpu::WarpFilter>,
     warp_end: Option<(Arc<crate::merlin::keyparse::Warp>, u64, u64)>,
     frames: usize,
     /// The key's bus for each filter of the file.
-    slot: Arc<Vec<u32>>,
+    slot: Arc<Slots>,
     pc: crate::merlin::kmgpu::PackCfg,
     began: std::time::Instant,
 }
 
 /// A key's buses as a hand-over changes them.
 enum Buses {
-    /// A key whose filters are known: their coefficients, its buses in order.
-    Start(Vec<Option<[f32; 4]>>),
+    /// A key whose filters are known: their coefficients, its buses in order, \[94\]
+    Start(Vec<Option<[f32; 4]>>, (Vec<u32>, Vec<[f32; 4]>)),
     /// A streamed key's first: the coefficients so far, and room for more.
-    Stream(Vec<Option<[f32; 4]>>, usize),
+    Stream(Vec<Option<[f32; 4]>>, (Vec<u32>, Vec<[f32; 4]>), usize),
     /// More filters on a streamed key: all its coefficients.
-    Grow(Vec<Option<[f32; 4]>>),
+    Grow(Vec<Option<[f32; 4]>>, (Vec<u32>, Vec<[f32; 4]>)),
 }
 
 /// What the packing thread did, for the render's log and its length.
@@ -1665,19 +1808,19 @@ struct PackTally {
     counts: Counts,
 }
 
-/// The parsed render's second half, on a thread of its own: each planned key's \[80\]
-fn pack_keys(km: &KeyMajorCpu, keys: std::sync::mpsc::Receiver<PlannedKey>, dtx: std::sync::mpsc::SyncSender<Dev>, ahead: &Ahead) -> Result<PackTally> {
+/// The parsed render's second half, on a thread of its own: each planned key's \[95\]
+fn pack_keys(km: &KeyMajorCpu, keys: std::sync::mpsc::Receiver<PlannedKey>, dtx: std::sync::mpsc::SyncSender<Dev>, ahead: &Ahead, watched: Option<&Telemetry>) -> Result<PackTally> {
     let mut t = PackTally::default();
     let budget = km.cfg.merlin_km_pool_frames as usize;
     'keys: for job in keys {
-        let PlannedKey { key, parts, start, last, warp_begin, warp_end, frames, slot, pc, began } = job;
+        let PlannedKey { key, parts, start, last, warp_begin, warp_filter, warp_end, frames, slot, pc, began } = job;
         let sent = match start {
             None => true,
-            Some(Buses::Start(coefs)) => dtx.send(Dev::StartKey(coefs, frames)).is_ok(),
-            Some(Buses::Stream(coefs, room)) => dtx.send(Dev::StartStream(coefs, frames, room)).is_ok(),
-            Some(Buses::Grow(coefs)) => dtx.send(Dev::Grow(coefs)).is_ok(),
+            Some(Buses::Start(coefs, curves)) => dtx.send(Dev::StartKey(coefs, frames)).is_ok() && dtx.send(Dev::Curves(curves)).is_ok(),
+            Some(Buses::Stream(coefs, curves, room)) => dtx.send(Dev::StartStream(coefs, frames, room)).is_ok() && dtx.send(Dev::Curves(curves)).is_ok(),
+            Some(Buses::Grow(coefs, curves)) => dtx.send(Dev::Grow(coefs)).is_ok() && dtx.send(Dev::Curves(curves)).is_ok(),
         };
-        if !sent || (warp_begin && dtx.send(Dev::WarpBegin).is_err()) {
+        if !sent || (warp_begin && dtx.send(Dev::WarpBegin(warp_filter)).is_err()) {
             break;
         }
         for run in pool_runs(parts, budget) {
@@ -1691,7 +1834,7 @@ fn pack_keys(km: &KeyMajorCpu, keys: std::sync::mpsc::Receiver<PlannedKey>, dtx:
             if dtx.send(Dev::Build(build)).is_err() {
                 break 'keys;
             }
-            // [81]
+            // [96]
             let tp = std::time::Instant::now();
             let queued = t.queue_secs;
             let sent = km.prepare_key(&pc, &kp, run, frames, &slot, |p| {
@@ -1719,7 +1862,13 @@ fn pack_keys(km: &KeyMajorCpu, keys: std::sync::mpsc::Receiver<PlannedKey>, dtx:
             }
         }
         if last {
-            log::info!("merlin key-major: key {key:03} in {:.2}s", began.elapsed().as_secs_f64());
+            let took = began.elapsed();
+            if let Some(t) = watched {
+                t.pass(key, took);
+            }
+            if km.cfg.profile || watched.is_none() {
+                log::info!("merlin key-major: key {key:03} in {:.2}s", took.as_secs_f64());
+            }
             if dtx.send(Dev::KeyDone(key)).is_err() {
                 break;
             }
@@ -1728,14 +1877,27 @@ fn pack_keys(km: &KeyMajorCpu, keys: std::sync::mpsc::Receiver<PlannedKey>, dtx:
     Ok(t)
 }
 
-/// A voice row as the parsed render interns it: compared and hashed by its \[82\]
+/// Seconds as the telemetry holds them.
+fn micros(secs: f64) -> u64 {
+    (secs * 1e6).round() as u64
+}
+
+/// `DeviceTimes::secs`, by kind.
+fn gpu_times(secs: [f64; 8], omitted_intervals: u64) -> telemetry::GpuTimes {
+    let [spectra_us, direct_us, convolution_us, heads_us, master_growth_us, key_clears_us, sustains_us, filters_mix_carry_us] = secs.map(micros);
+    telemetry::GpuTimes { omitted_intervals, spectra_us, direct_us, convolution_us, heads_us, master_growth_us, key_clears_us, sustains_us, filters_mix_carry_us }
+}
+
+/// A voice row as the parsed render interns it: compared and hashed by its \[97\]
 #[derive(Clone, Copy)]
 struct VoiceKey(VoiceDesc);
 
 impl VoiceKey {
-    fn words(&self) -> (&[u8], &[u8], Option<&[u8]>, u32) {
+    #[allow(clippy::type_complexity)]
+    fn words(&self) -> (&[u8], &[u8], Option<&[u8]>, u32, Option<(u8, [u32; 3])>, &[u8]) {
         let v = &self.0;
-        (bytemuck::bytes_of(&v.cmd), bytemuck::bytes_of(&v.params), v.menv.as_ref().map(bytemuck::bytes_of), v.smp_base_r)
+        let moving = v.moving.map(|m| (m.group, m.rest.map(f32::to_bits)));
+        (bytemuck::bytes_of(&v.cmd), bytemuck::bytes_of(&v.params), v.menv.as_ref().map(bytemuck::bytes_of), v.smp_base_r, moving, bytemuck::bytes_of(&v.env))
     }
 }
 
@@ -1753,14 +1915,21 @@ impl std::hash::Hash for VoiceKey {
     }
 }
 
-/// The per-key render fed by merlin's own MIDI front end, with no driver, no \[83\]
+/// The per-key render fed by merlin's own MIDI front end, with no driver, no \[98\]
 fn run_keys_parsed(cfg: &Config, bank: Arc<Bank>, midi: &Path, dir: &Path, frames: usize, carry: usize, progress: &Arc<MerlinProgress>) -> Result<Rendered> {
     use crate::merlin::keyparse::Prepass;
     use crate::merlin::keyrec::unsupported;
     let t = std::time::Instant::now();
     let stop = &*progress.cancel_flag();
     let mut km = KeyMajorCpu::with_gpu(cfg, bank.clone())?;
+    if let (Some(t), Some(gpu)) = (progress.telemetry(), km.gpu.as_ref()) {
+        let (vendor, device) = gpu.adapter_ids();
+        t.adapter(vendor, device);
+    }
     let pre = Prepass::scan_watched(midi, cfg, dir, Some(progress.clone() as Arc<dyn crate::merlin::keyparse::Watch>))?;
+    if let Some(t) = progress.telemetry() {
+        t.prepass(telemetry::Prepass { events: pre.events, note_ons: pre.notes, scan_us: micros(pre.secs), store_bytes_events: pre.store_size() });
+    }
     progress.begin_rendering(&pre.key_notes(), pre.song_frames().div_ceil(frames as u64).max(1), pre.store_size());
     log::info!("merlin key-major: key parser's pre-pass {:.2}s, {} note-ons over {} events", pre.secs, pre.notes, pre.events);
     if let Some((bytes, events)) = pre.store_size() {
@@ -1770,32 +1939,36 @@ fn run_keys_parsed(cfg: &Config, bank: Arc<Bank>, midi: &Path, dir: &Path, frame
     let (fade, two_p) = (cfg.steal_fade_frames as u64, 2 * km.shape.p as u64);
     let (mut end, mut eof) = (0u64, None);
     let (mut flags, mut note_ons, mut parse_secs, mut peak_records) = (0u32, 0u64, 0f64, 0u64);
+    let mut split_recs = 0u64;
     let mut stats = crate::driver::DriverStats::default();
-    // [84]
+    // [99]
     let (pre, bank_ref) = (&pre, &bank);
-    let warps = cfg.merlin_km_warp.then(|| pre.warps(&bank, cfg));
-    let warps = warps.as_deref();
+    let clocks = Clocks::new(pre, &bank, cfg);
+    let warps = &clocks;
     let (mut warped_notes, mut warp_passes) = (0u64, 0u64);
     let mut wait_secs = 0f64;
     let mut inside = crate::merlin::keyparse::ExtractStats::default();
     km.gpu.as_mut().context("no device")?.attach_builder(cfg, &bank)?;
+    km.gpu.as_mut().context("no device")?.set_gain_curves(&clocks.dense(), cfg.gate_frames);
+    km.gpu.as_mut().context("no device")?.set_filter_curves(&clocks.fdense(), cfg.sample_rate);
     km.gpu.as_mut().context("no device")?.time_device();
     let mut gpu = km.gpu.take().context("no device")?;
     let (frames_c, carry_c) = (frames, carry);
-    // [85]
+    // [100]
     let (mut bin_secs, mut plan_secs, mut hand_secs) = (0f64, 0f64, 0f64);
     let mut bin_stages = [0f64; 3];
     let packing = KeyMajorCpu::new(cfg, bank.clone());
-    let scoped = std::thread::scope(|scope| -> Result<((f64, f64), PackTally)> {
-        // [86]
+    let scoped = std::thread::scope(|scope| -> Result<((f64, f64, f64), PackTally)> {
+        // [101]
         let (dtx, drx) = std::sync::mpsc::sync_channel::<Dev>(WINDOWS_AHEAD);
-        // [87]
+        // [102]
         let ahead = Arc::new(Ahead::new(cfg.merlin_km_ahead_bytes));
         let fail_at = cfg.merlin_km_fail_device_at;
         let ahead_dev = ahead.clone();
         let gpu_ref = &mut gpu;
         let said = progress.clone();
-        let dev = scope.spawn(move || -> Result<(f64, f64)> {
+        // Seconds putting windows, ending them, and with nothing to do.
+        let dev = scope.spawn(move || -> Result<(f64, f64, f64)> {
             // Closed however this ends, or the packing thread waits for room for ever.
             let _closes = CloseOnDrop(ahead_dev.clone());
             let (mut put, mut mix) = (0f64, 0f64);
@@ -1825,7 +1998,8 @@ fn run_keys_parsed(cfg: &Config, bank: Arc<Bank>, midi: &Path, dir: &Path, frame
                         start += t.elapsed().as_secs_f64();
                     }
                     Dev::Grow(coefs) => gpu_ref.grow(&coefs)?,
-                    Dev::WarpBegin => gpu_ref.warp_begin(),
+                    Dev::Curves((c, m)) => gpu_ref.set_bus_curves(&c, &m),
+                    Dev::WarpBegin(f) => gpu_ref.warp_begin(f.as_ref()),
                     Dev::WarpEnd(w, lo, hi) => gpu_ref.warp_end(&w, lo, hi)?,
                     Dev::Build(b) => {
                         gpu_ref.build_pool(&b.tables, b.total, &b.cpu, &b.direct)?;
@@ -1850,14 +2024,18 @@ fn run_keys_parsed(cfg: &Config, bank: Arc<Bank>, midi: &Path, dir: &Path, frame
             let t = std::time::Instant::now();
             gpu_ref.time_flush();
             log::info!(
-                "merlin key-major: device's thread: waiting for work {idle:.2}s, encoding windows {put:.2}s, ending windows {mix:.2}s, \
-                 sustain pools {build:.2}s, starting keys {start:.2}s, last wait {:.2}s",
+                "merlin key-major: the device's worker thread, in host time: idle for its next message {idle:.2}s, handing windows over {put:.2}s, \
+                 ending windows {mix:.2}s, sustain pools {build:.2}s, starting keys {start:.2}s, reading the last timestamps back {:.2}s",
                 t.elapsed().as_secs_f64()
             );
             if let Some(g) = gpu_ref.times.as_ref() {
+                let omitted = g.omitted_intervals.load(std::sync::atomic::Ordering::Relaxed);
+                if omitted > 0 {
+                    log::warn!("merlin key-major: incomplete GPU timings, {omitted} intervals had no free timestamp slots");
+                }
                 let a = g.secs;
                 log::info!(
-                    "merlin key-major: device time: kernel spectra {:.2}s, direct {:.2}s, convolution {:.2}s, heads {:.2}s, \
+                    "merlin key-major: device time, from its timestamps: kernel spectra {:.2}s, direct {:.2}s, convolution {:.2}s, heads {:.2}s, \
                      master growth {:.2}s, key clears {:.2}s, sustains {:.2}s, filters, mix and carry {:.2}s",
                     a[0],
                     a[1],
@@ -1869,18 +2047,18 @@ fn run_keys_parsed(cfg: &Config, bank: Arc<Bank>, midi: &Path, dir: &Path, frame
                     a[7]
                 );
             }
-            Ok((put, mix))
+            Ok((put, mix, idle))
         });
-        // [88]
+        // [103]
         let (ktx, krx) = std::sync::mpsc::sync_channel::<PlannedKey>(0);
         let packer = {
-            let (dtx, ahead, packing) = (dtx.clone(), ahead.clone(), &packing);
-            scope.spawn(move || pack_keys(packing, krx, dtx, &ahead))
+            let (dtx, ahead, packing, watched) = (dtx.clone(), ahead.clone(), &packing, progress.telemetry());
+            scope.spawn(move || pack_keys(packing, krx, dtx, &ahead, watched))
         };
         let mut hand = HandOver { ktx: &ktx, dtx: &dtx, pc: None, carry, bin_secs: 0.0, bin_stages: [0.0; 3], plan_secs: 0.0, hand_secs: 0.0 };
         let (tx, rx) = std::sync::mpsc::sync_channel::<Result<Parsed>>(0);
         scope.spawn(move || {
-            // [89]
+            // [104]
             let notes = pre.key_notes();
             let keys: Vec<u8> = (0..KEYS as u8).filter(|&k| notes[k as usize] > 0).collect();
             let (mut at, mut budget) = (0usize, GROUP_NOTE_ONS);
@@ -1921,14 +2099,14 @@ fn run_keys_parsed(cfg: &Config, bank: Arc<Bank>, midi: &Path, dir: &Path, frame
                     if stream.is_none() {
                         km.voices.clear();
                         km.infos.clear();
-                        stream = Some(KeyRun::streaming(key, frames));
+                        stream = Some(KeyRun::streaming(key, frames, carry, split_bytes(cfg)));
                     }
                     let run = stream.as_mut().expect("made above");
                     let frontier = part.frontier;
                     run.feed(&mut km, part, fade, two_p)?;
                     peak_records = peak_records.max(run.recs.recs.len() as u64);
                     if frontier != u64::MAX {
-                        // [90]
+                        // [105]
                         let sealed = (frontier / frames as u64).min(run.last.saturating_add(1));
                         if !run.hand(&km, &mut hand, sealed, false)? {
                             break;
@@ -1944,14 +2122,14 @@ fn run_keys_parsed(cfg: &Config, bank: Arc<Bank>, midi: &Path, dir: &Path, frame
             let ParsedGroup { keys: g, mut built, st, secs, records, warped } = g;
             warp_passes += warped.len() as u64;
             warped_notes += warped.iter().map(|w| w.2.iter().map(|r| r.count as u64).sum::<u64>()).sum::<u64>();
-            // [91]
-            let bent = |key: u8, layers: &[(u32, [f32; 2])], gains: &[ChannelEnds], km: &KeyMajorCpu, hand: &mut HandOver<'_>, end: &mut u64, warped: &mut Vec<(u8, u8, Vec<KeyRec>)>| -> Result<bool> {
+            // [106]
+            let bent = |key: u8, layers: &[(u32, [f32; 2])], gains: &[ChannelEnds], km: &KeyMajorCpu, hand: &mut HandOver<'_>, end: &mut u64, warped: &mut Vec<(u8, (u8, u8), Vec<KeyRec>)>| -> Result<bool> {
                 let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(warped).into_iter().partition(|w| w.0 == key);
                 *warped = rest;
-                for (_, ch, recs) in mine {
+                for (_, (ch, kind), recs) in mine {
                     let kr = KeyRecs { recs, layers: layers.to_vec(), gains: gains.to_vec() };
                     let mut run = KeyRun::whole(key, kr, km, frames, carry, fade, two_p);
-                    let w = warps.context("bent notes with no clocks")?[ch as usize].clone();
+                    let w = warps.pass(ch, kind)?;
                     *end = (*end).max(w.frame(run.key_end as f64).ceil() as u64 + RING_OUT);
                     let stop_at = run.stop_at();
                     run.warp = Some(w);
@@ -1986,14 +2164,20 @@ fn run_keys_parsed(cfg: &Config, bank: Arc<Bank>, midi: &Path, dir: &Path, frame
                     }
                 }
                 let (key, layers, gains) = (run.key, std::mem::take(&mut run.recs.layers), std::mem::take(&mut run.recs.gains));
+                let deferred = std::mem::take(&mut run.deferred);
+                split_recs += deferred.len() as u64;
                 drop(run);
+                let (handed, layers, gains) = split_runs(key, deferred, layers, gains, &km, (frames, carry, fade, two_p), &mut hand, &mut end)?;
+                if !handed {
+                    break;
+                }
                 if !bent(key, &layers, &gains, &km, &mut hand, &mut end, &mut warped)? {
                     break;
                 }
                 continue;
             }
             let mut recs: Vec<KeyRecs> = (0..KEYS).map(|_| KeyRecs::default()).collect();
-            // [92]
+            // [107]
             voice_of.clear();
             km.voices.clear();
             km.infos.clear();
@@ -2022,6 +2206,18 @@ fn run_keys_parsed(cfg: &Config, bank: Arc<Bank>, midi: &Path, dir: &Path, frame
                 let tables = (key_recs.layers.clone(), key_recs.gains.clone());
                 if !key_recs.recs.is_empty() {
                     let mut run = KeyRun::whole(key, key_recs, &km, frames, carry, fade, two_p);
+                    if run.too_wide(carry, split_bytes(cfg)) {
+                        let kr = std::mem::take(&mut run.recs);
+                        drop(run);
+                        split_recs += kr.recs.len() as u64;
+                        if !split_runs(key, kr.recs, kr.layers, kr.gains, &km, (frames, carry, fade, two_p), &mut hand, &mut end)?.0 {
+                            break;
+                        }
+                        if !bent(key, &tables.0, &tables.1, &km, &mut hand, &mut end, &mut warped)? {
+                            break;
+                        }
+                        continue;
+                    }
                     end = end.max(run.key_end + RING_OUT);
                     let stop_at = run.stop_at();
                     if !run.hand(&km, &mut hand, stop_at + 1, true)? {
@@ -2044,7 +2240,7 @@ fn run_keys_parsed(cfg: &Config, bank: Arc<Bank>, midi: &Path, dir: &Path, frame
     });
     // Stopped, whatever else the threads said on the way out.
     progress.check()?;
-    let ((put_secs, mix_secs), tally) = scoped?;
+    let ((put_secs, mix_secs, idle_secs), tally) = scoped?;
     km.gpu = Some(gpu);
     km.counts.conv_secs += put_secs;
     km.counts.mix_secs += mix_secs;
@@ -2055,10 +2251,38 @@ fn run_keys_parsed(cfg: &Config, bank: Arc<Bank>, midi: &Path, dir: &Path, frame
     }
     let master = km.gpu.as_mut().context("no device")?.read_song(song)?;
     km.counts.render_secs = t.elapsed().as_secs_f64();
+    // [108]
+    if let Some(t) = progress.telemetry().filter(|_| progress.check().is_ok()) {
+        let gpu = km.gpu.as_ref().context("no device")?;
+        let prof = gpu.prof;
+        t.rendered(telemetry::RenderTotals {
+            render_us: micros(km.counts.render_secs),
+            windows_ended: rendered,
+            transforms: prof.transforms,
+            peak_group_records: peak_records,
+            split_records: split_recs,
+            unsupported_flags: flags,
+            warped_notes: (cfg.merlin_km_warp || cfg.merlin_km_gain).then_some(warped_notes),
+            filter_unfollowed_notes: cfg.merlin_km_filter.then(|| clocks.unfollowed.load(std::sync::atomic::Ordering::Relaxed)),
+            host: telemetry::HostTimes {
+                parser_wait_us: micros(wait_secs),
+                bin_us: micros(bin_secs),
+                plan_us: micros(plan_secs),
+                packer_wait_us: micros(hand_secs),
+                pack_us: micros(pack_secs),
+                device_queue_wait_us: micros(queue_secs),
+                device_thread_idle_us: micros(idle_secs),
+                staging_throttle_us: micros(prof.throttled),
+                convolution_us: micros(prof.conv),
+                direct_within_convolution_us: micros(prof.direct),
+            },
+            gpu: gpu.times.as_ref().map(|g| gpu_times(g.secs, g.omitted_intervals.load(std::sync::atomic::Ordering::Relaxed))),
+        });
+    }
     log::info!(
         "merlin key-major: the render's thread: waiting for the parser {wait_secs:.2}s, binning {bin_secs:.2}s, planning {plan_secs:.2}s, \
          waiting for the packing thread {hand_secs:.2}s; the packing thread: pools {pool_secs:.2}s, packing {pack_secs:.2}s, \
-         waiting for the device's queue {queue_secs:.2}s; {direct_jobs} sustains frame by frame, {voice_jobs} by voice"
+         waiting for room on the device thread's queue {queue_secs:.2}s; {direct_jobs} sustains frame by frame, {voice_jobs} by voice"
     );
     log::info!(
         "merlin key-major: binning, of it: counting {:.2}s, slicing {:.2}s, dropping what is done {:.2}s; the parser, of it: keys from the store {:.2}s, decoding {:.2}s,          merging {:.2}s, pairing {:.2}s, building records {:.2}s, held by the render {:.2}s",
@@ -2083,21 +2307,158 @@ fn run_keys_parsed(cfg: &Config, bank: Arc<Bank>, midi: &Path, dir: &Path, frame
     stats.events = pre.events;
     let stream_blocks = eof.map_or(1, |f| f / bf + 1);
     log::info!("merlin key-major: at most {peak_records} records of a group in memory at once");
-    if cfg.merlin_km_warp {
-        log::info!("merlin key-major: {warped_notes} notes a bend moves under, in {warp_passes} (key, channel) passes");
+    if cfg.merlin_km_filter {
+        let n = clocks.unfollowed.load(std::sync::atomic::Ordering::Relaxed);
+        let bent = clocks.bent_moved.load(std::sync::atomic::Ordering::Relaxed);
+        log::info!("merlin key-major: {} filter group(s) follow CC74/CC71, {bent} notes of them in bent passes; {n} notes a filter moved under keep the one they were struck with (past 255 groups)", clocks.fcurves.len());
     }
-    Ok((master, PassEnd { stream_blocks, driver_stats: stats, end, peak_records }))
+    if cfg.merlin_km_release {
+        log::info!("merlin key-major: {} CC72 changes spliced into release tails", clocks.spliced.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    if cfg.merlin_km_envelope {
+        log::info!("merlin key-major: {} notes' attack or decay replayed under CC73/CC75", clocks.enveloped.load(std::sync::atomic::Ordering::Relaxed));
+    }
+    if cfg.merlin_km_warp || cfg.merlin_km_gain {
+        log::info!("merlin key-major: {warped_notes} notes a bend or a gain moves under, in {warp_passes} (key, channel, kind) passes");
+    }
+    if split_recs > 0 {
+        log::info!("merlin key-major: {split_recs} records past what their key's run held, rendered in runs of their own");
+    }
+    Ok((master, PassEnd { stream_blocks, driver_stats: stats, end, peak_records, split_records: split_recs }))
 }
 
-/// A key group as merlin's front end hands it to the render: the group, each \[93\]
+/// A key group as merlin's front end hands it to the render: the group, each \[109\]
 struct ParsedGroup {
     keys: Vec<u8>,
     built: Vec<(Vec<VoiceDesc>, KeyRecs)>,
     st: crate::merlin::keyparse::ExtractStats,
     secs: f64,
     records: u64,
-    /// The notes a bend moves under: `(key, channel, records)`, in the tables \[94\]
-    warped: Vec<(u8, u8, Vec<KeyRec>)>,
+    /// The notes a bend or a gain moves under: `(key, (channel, pass kind), \[110\]
+    warped: Vec<(u8, (u8, u8), Vec<KeyRec>)>,
+}
+
+/// A pass whose notes a bend moves under: rendered unbent, read back at the \[111\]
+const PASS_PITCH: u8 = 1;
+/// A pass whose notes a channel gain moves under: rendered at unity channel \[112\]
+const PASS_GAIN: u8 = 2;
+
+/// Each channel's clocks for the passes its moved notes go to, by kind: \[113\]
+struct Clocks {
+    pitch: Option<Vec<Arc<crate::merlin::keyparse::Warp>>>,
+    gain: Option<Vec<Arc<crate::merlin::keyparse::GainCurve>>>,
+    /// `[gain alone, pitch and gain]` for each channel the gain moves on.
+    gained: Vec<Option<[Arc<crate::merlin::keyparse::Warp>; 2]>>,
+    /// For each channel the gain moves on, the first channel whose pass of \[114\]
+    rep: Vec<[u8; 2]>,
+    /// Each channel's gain group, 0 for none: one more than its curve's index \[115\]
+    group: Vec<u8>,
+    curves: Vec<Arc<crate::merlin::keyparse::GainCurve>>,
+    /// Each channel's filter offset along the song (`Prepass::filters`), with \[116\]
+    filt: Option<Vec<Arc<crate::merlin::keyparse::GainCurve>>>,
+    fgroup: Vec<u8>,
+    fcurves: Vec<Arc<crate::merlin::keyparse::GainCurve>>,
+    /// Notes a filter moved under that keep the one they were struck with: \[117\]
+    unfollowed: std::sync::atomic::AtomicU64,
+    /// Notes a filter moves under in a bent pass, which read its schedule in \[118\]
+    bent_moved: std::sync::atomic::AtomicU64,    /// Notes whose tail a CC72 change was spliced into, once a splice.
+    spliced: std::sync::atomic::AtomicU64,
+    /// Notes whose attack or decay CC73 or CC75 moved, replayed in a \[119\]
+    enveloped: std::sync::atomic::AtomicU64,
+}
+
+impl Clocks {
+    fn new(pre: &crate::merlin::keyparse::Prepass, bank: &Bank, cfg: &Config) -> Self {
+        use crate::merlin::keyparse::Warp;
+        let pitch = cfg.merlin_km_warp.then(|| pre.warps(bank, cfg));
+        let gain = cfg.merlin_km_gain.then(|| pre.gains(bank, cfg));
+        let gained = match &gain {
+            Some(g) => g
+                .iter()
+                .enumerate()
+                .map(|(ch, c)| {
+                    c.moves_at_all().then(|| {
+                        let both = pitch.as_ref().map_or_else(Warp::default, |p| (*p[ch]).clone()).with_gain(c.clone());
+                        [Arc::new(Warp::default().with_gain(c.clone())), Arc::new(both)]
+                    })
+                })
+                .collect(),
+            None => Vec::new(),
+        };
+        let mut rep: Vec<[u8; 2]> = (0..gained.len()).map(|c| [c as u8; 2]).collect();
+        if let Some(g) = &gain {
+            let moving: Vec<usize> = (0..gained.len()).filter(|&c| gained[c].is_some()).collect();
+            for (i, &c) in moving.iter().enumerate() {
+                let same_gain = |o: usize| g[o].same(&g[c]);
+                let same_pitch = |o: usize| pitch.as_ref().is_none_or(|p| p[o].same_clock(&p[c]));
+                if let Some(&o) = moving[..i].iter().find(|&&o| same_gain(o)) {
+                    rep[c][0] = rep[o][0];
+                }
+                if let Some(&o) = moving[..i].iter().find(|&&o| same_gain(o) && same_pitch(o)) {
+                    rep[c][1] = rep[o][1];
+                }
+            }
+        }
+        let mut group = vec![0u8; gained.len()];
+        let mut curves = Vec::new();
+        if let Some(g) = &gain {
+            for c in 0..gained.len() {
+                if gained[c].is_none() {
+                    continue;
+                }
+                let r = rep[c][0] as usize;
+                if r != c {
+                    group[c] = group[r];
+                } else if curves.len() < 255 {
+                    curves.push(g[c].clone());
+                    group[c] = curves.len() as u8;
+                }
+            }
+        }
+        let filt = cfg.merlin_km_filter.then(|| pre.filters(bank, cfg));
+        let (mut fgroup, mut fcurves) = (vec![0u8; crate::midi::CHANNELS], Vec::new());
+        if let Some(f) = &filt {
+            for c in 0..f.len() {
+                if !f[c].moves_at_all() {
+                    continue;
+                }
+                if let Some(o) = (0..c).find(|&o| fgroup[o] != 0 && f[o].same(&f[c])) {
+                    fgroup[c] = fgroup[o];
+                } else if fcurves.len() < 255 {
+                    fcurves.push(f[c].clone());
+                    fgroup[c] = fcurves.len() as u8;
+                }
+            }
+        }
+        Self { pitch, gain, gained, rep, group, curves, filt, fgroup, fcurves, unfollowed: Default::default(), bent_moved: Default::default(), spliced: Default::default(), enveloped: Default::default() }
+    }
+
+    /// Every filter group's rows, `[cutoff cents, resonance cB]`, for the device.
+    fn fdense(&self) -> Vec<Vec<[f32; 2]>> {
+        self.fcurves.iter().map(|c| c.dense()).collect()
+    }
+
+    /// Every gain group's rows, for the device.
+    fn dense(&self) -> Vec<Vec<[f32; 2]>> {
+        self.curves.iter().map(|c| c.dense()).collect()
+    }
+
+    /// The pass a note of channel `ch` moved as `kind` goes to: its own \[120\]
+    fn pass_of(&self, ch: u8, kind: u8) -> u8 {
+        match kind {
+            PASS_PITCH => ch,
+            k => self.rep.get(ch as usize).map_or(ch, |r| r[(k & PASS_PITCH != 0) as usize]),
+        }
+    }
+
+    /// Channel `ch`'s clock for a pass of `kind`.
+    fn pass(&self, ch: u8, kind: u8) -> Result<Arc<crate::merlin::keyparse::Warp>> {
+        let c = ch as usize;
+        Ok(match kind {
+            PASS_PITCH => self.pitch.as_ref().context("bent notes with no clocks")?[c].clone(),
+            k => self.gained.get(c).and_then(|g| g.as_ref()).context("gained notes with no curve")?[(k & PASS_PITCH != 0) as usize].clone(),
+        })
+    }
 }
 
 /// What the parser's thread hands the render.
@@ -2108,7 +2469,7 @@ enum Parsed {
     Group(ParsedGroup),
 }
 
-/// A streamed key's next records: what its tables gained, and the records, \[95\]
+/// A streamed key's next records: what its tables gained, and the records, \[121\]
 struct KeyPart {
     descs: Vec<VoiceDesc>,
     layers: Vec<(u32, [f32; 2])>,
@@ -2132,7 +2493,7 @@ struct HandOver<'a> {
     hand_secs: f64,
 }
 
-/// A key's records past what it may hold in memory, in a temporary file by the \[96\]
+/// A key's records past what it may hold in memory, in a temporary file by the \[122\]
 struct KeySpill {
     file: std::fs::File,
     next: u64,
@@ -2173,17 +2534,17 @@ impl KeySpill {
     }
 }
 
-/// One key on its way to the packing thread: its records, its buses, and the \[97\]
+/// One key on its way to the packing thread: its records, its buses, and the \[123\]
 struct KeyRun {
     key: u8,
     began: std::time::Instant,
     frames: usize,
     recs: KeyRecs,
-    /// Each of `recs`, the first and last window it reaches: worked out once, \[98\]
+    /// Each of `recs`, the first and last window it reaches: worked out once, \[124\]
     spans: Vec<[u32; 2]>,
-    /// The filter of each bus, and each filter's bus.
+    /// The bus key (`bus_key`) of each bus, and each bus key's bus.
     used: Vec<u32>,
-    slot: Vec<u32>,
+    slot: Slots,
     /// Buses the device knows of, so a hand-over can say there are more.
     told: usize,
     streamed: bool,
@@ -2198,33 +2559,100 @@ struct KeyRun {
     spill: Option<KeySpill>,
     /// For one channel's bent notes, the clock they are read back through.
     warp: Option<Arc<crate::merlin::keyparse::Warp>>,
+    /// A streamed key's most buses (`SPLIT_BYTES`), and the records whose bus \[125\]
+    hard: usize,
+    deferred: Vec<KeyRec>,
 }
 
-/// `plan_key`'s reach, as windows: the first and last a record reaches, its \[99\]
+/// `plan_key`'s reach, as windows: the first and last a record reaches, its \[126\]
 fn reach(r: &KeyRec, tail: u64, fr: u64, fade: u64, two_p: u64) -> (u64, u64, u64) {
     let heard = r.duration as u64 + fade.max(1) + tail + 1;
     (r.start / fr, (r.start + heard - 1) / fr, r.start + r.duration as u64 + fade + tail + two_p)
 }
 
+/// A key's records whose buses one run has no room for (`SPLIT_BYTES`), in \[127\]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn split_runs(
+    key: u8,
+    recs: Vec<KeyRec>,
+    layers: Vec<(u32, [f32; 2])>,
+    gains: Vec<ChannelEnds>,
+    km: &KeyMajorCpu,
+    (frames, carry, fade, two_p): (usize, usize, u64, u64),
+    hand: &mut HandOver<'_>,
+    end: &mut u64,
+) -> Result<(bool, Vec<(u32, [f32; 2])>, Vec<ChannelEnds>)> {
+    if recs.is_empty() {
+        return Ok((true, layers, gains));
+    }
+    let mut kr = KeyRecs { recs: Vec::new(), layers, gains };
+    let of: Vec<u32> = recs
+        .par_iter()
+        .map(|r| {
+            let vi = &km.infos[kr.voice(r) as usize];
+            bus_key(vi.filter, vi.fgroup, kr.group(r))
+        })
+        .collect();
+    let mut buses = of.clone();
+    buses.par_sort_unstable();
+    buses.dedup();
+    let cap = ((BUS_BYTES.min(split_bytes(&km.cfg)) / (8 * (frames + carry) as u64)) as usize).max(1);
+    let runs = buses.len().div_ceil(cap);
+    let mut by: Vec<Vec<KeyRec>> = (0..runs).map(|_| Vec::new()).collect();
+    for (r, b) in recs.into_iter().zip(of) {
+        let i = buses.binary_search(&b).expect("every record's bus is listed");
+        by[i / cap].push(r);
+    }
+    log::info!(
+        "merlin key-major: key {key:03}: {} records on {} buses past what one run holds, in {runs} more runs",
+        by.iter().map(|v| v.len()).sum::<usize>(),
+        buses.len()
+    );
+    for part in by {
+        kr.recs = part;
+        let mut run = KeyRun::whole(key, kr, km, frames, carry, fade, two_p);
+        *end = (*end).max(run.key_end + RING_OUT);
+        let stop_at = run.stop_at();
+        let handed = run.hand(km, hand, stop_at + 1, true)?;
+        kr = KeyRecs { recs: Vec::new(), layers: std::mem::take(&mut run.recs.layers), gains: std::mem::take(&mut run.recs.gains) };
+        if !handed {
+            return Ok((false, kr.layers, kr.gains));
+        }
+    }
+    Ok((true, kr.layers, kr.gains))
+}
+
 impl KeyRun {
-    /// A key whose records are all here. Its buses are the filters they use, in \[100\]
+    /// A key whose records are all here. Its buses are the filters they use, in \[128\]
     fn whole(key: u8, recs: KeyRecs, km: &KeyMajorCpu, frames: usize, carry: usize, fade: u64, two_p: u64) -> Self {
         let began = std::time::Instant::now();
-        let mut used: Vec<u32> = recs.recs.par_iter().map(|r| km.infos[recs.voice(r) as usize].filter).collect();
+        let mut used: Vec<u32> = recs
+            .recs
+            .par_iter()
+            .map(|r| {
+                let vi = &km.infos[recs.voice(r) as usize];
+                bus_key(vi.filter, vi.fgroup, recs.group(r))
+            })
+            .collect();
         used.par_sort_unstable();
         used.dedup();
-        let mut slot = vec![u32::MAX; km.filter_coef.len()];
-        for (i, &f) in used.iter().enumerate() {
-            slot[f as usize] = i as u32;
+        let mut slot = Slots { plain: vec![u32::MAX; km.filter_coef.len()], gained: Vec::new() };
+        for (i, &b) in used.iter().enumerate() {
+            slot.set(b, i as u32);
         }
         let frames = crate::merlin::kmgpu::KmGpu::window_frames(BUS_BYTES, used.len(), carry).min(frames).max(carry);
-        let mut run = Self { key, began, frames, recs, spans: Vec::new(), used, slot, told: 0, streamed: false, first: u64::MAX, last: 0, key_end: 0, at: None, voices: 0, spill: None, warp: None };
+        let mut run = Self { key, began, frames, recs, spans: Vec::new(), used, slot, told: 0, streamed: false, first: u64::MAX, last: 0, key_end: 0, at: None, voices: 0, spill: None, warp: None, hard: usize::MAX, deferred: Vec::new() };
         run.reckon(km, fade, two_p, 0);
         run
     }
 
-    /// A key that will come in parts, at the render's own windows: its filters \[101\]
-    fn streaming(key: u8, frames: usize) -> Self {
+    /// Whether this run's buses pass `split` bytes (`split_bytes`) at its \[129\]
+    fn too_wide(&self, carry: usize, split: u64) -> bool {
+        (self.used.len() * (self.frames + carry) * 8) as u64 > split
+    }
+
+    /// A key that will come in parts, at the render's own windows: its filters \[130\]
+    fn streaming(key: u8, frames: usize, carry: usize, split: u64) -> Self {
         Self {
             key,
             began: std::time::Instant::now(),
@@ -2232,7 +2660,7 @@ impl KeyRun {
             recs: KeyRecs::default(),
             spans: Vec::new(),
             used: Vec::new(),
-            slot: Vec::new(),
+            slot: Slots::default(),
             told: 0,
             streamed: true,
             first: u64::MAX,
@@ -2242,6 +2670,8 @@ impl KeyRun {
             voices: 0,
             spill: None,
             warp: None,
+            hard: ((split / (8 * (frames + carry) as u64)) as usize).max(1),
+            deferred: Vec::new(),
         }
     }
 
@@ -2253,7 +2683,7 @@ impl KeyRun {
             .par_iter()
             .zip(self.spans[from..].par_iter_mut())
             .map(|(r, span)| {
-                let (a, b, e) = reach(r, km.infos[kr.voice(r) as usize].tail as u64, fr, fade, two_p);
+                let (a, b, e) = reach(r, kr.reach_tail(r, km.infos[kr.voice(r) as usize].tail), fr, fade, two_p);
                 *span = [a as u32, b as u32];
                 (a, b, e)
             })
@@ -2269,22 +2699,39 @@ impl KeyRun {
         (self.last + RING_OUT.div_ceil(fr)).min((self.key_end + RING_OUT).div_ceil(fr).max(1) - 1).max(self.last)
     }
 
-    /// A part's tables and voice rows taken on, new filters given buses in the \[102\]
+    /// A part's tables and voice rows taken on, new filters given buses in the \[131\]
     fn feed(&mut self, km: &mut KeyMajorCpu, part: KeyPart, fade: u64, two_p: u64) -> Result<()> {
         let from = self.recs.recs.len();
-        let KeyPart { descs, layers, gains, recs, .. } = part;
+        let KeyPart { descs, layers, gains, mut recs, .. } = part;
         km.add_voices(descs)?;
         for i in self.voices..km.infos.len() {
-            let f = km.infos[i].filter as usize;
-            self.slot.resize(km.filter_coef.len(), u32::MAX);
-            if self.slot[f] == u32::MAX {
-                self.slot[f] = self.used.len() as u32;
-                self.used.push(f as u32);
+            let b = bus_key(km.infos[i].filter, km.infos[i].fgroup, 0);
+            if self.slot.get(b) == u32::MAX && self.used.len() < self.hard {
+                self.slot.set(b, self.used.len() as u32);
+                self.used.push(b);
             }
         }
         self.voices = km.infos.len();
         self.recs.layers.extend(layers);
         self.recs.gains.extend(gains);
+        // [132]
+        let mut deferred = Vec::new();
+        recs.retain(|r| {
+            let g = self.recs.group(r);
+            let vi = &km.infos[self.recs.voice(r) as usize];
+            let b = bus_key(vi.filter, vi.fgroup, g);
+            if self.slot.get(b) != u32::MAX {
+                return true;
+            }
+            if self.used.len() < self.hard {
+                self.slot.set(b, self.used.len() as u32);
+                self.used.push(b);
+                return true;
+            }
+            deferred.push(*r);
+            false
+        });
+        self.deferred.extend(deferred);
         self.recs.recs.extend(recs);
         self.reckon(km, fade, two_p, from);
         Ok(())
@@ -2313,15 +2760,23 @@ impl KeyRun {
         Ok(())
     }
 
-    /// Windows up to `upto` to the packing thread, a batch of them at a time, \[103\]
+    /// Windows up to `upto` to the packing thread, a batch of them at a time, \[133\]
     fn hand(&mut self, km: &KeyMajorCpu, h: &mut HandOver<'_>, upto: u64, last: bool) -> Result<bool> {
         let t_bin = std::time::Instant::now();
         let mut warp_begin = self.warp.is_some() && self.at.is_none();
-        // [104]
+        // [134]
         let at = self.at.unwrap_or(self.first);
+        // [135]
+        let mut warp_filter = self.warp.as_ref().filter(|w| warp_begin && w.moves_at_all()).and_then(|w| {
+            let mut groups: Vec<u8> = self.used.iter().map(|&b| ((b >> 8) & 255) as u8).filter(|&g| g != 0).collect();
+            groups.sort_unstable();
+            groups.dedup();
+            let fr = self.frames as u64;
+            (!groups.is_empty()).then(|| crate::merlin::kmgpu::WarpFilter { w: w.clone(), groups, lo: at * fr, hi: upto.max(at) * fr })
+        });
         if at >= upto {
             if last {
-                let job = PlannedKey { key: self.key, parts: Vec::new(), start: None, last, warp_begin: false, warp_end: None, frames: self.frames, slot: Arc::new(Vec::new()), pc: h.pc.as_ref().context("a key with nothing handed over")?.with_frames(self.frames), began: self.began };
+                let job = PlannedKey { key: self.key, parts: Vec::new(), start: None, last, warp_begin: false, warp_filter: None, warp_end: None, frames: self.frames, slot: Arc::new(Slots::default()), pc: h.pc.as_ref().context("a key with nothing handed over")?.with_frames(self.frames), began: self.began };
                 return Ok(h.ktx.send(job).is_ok());
             }
             return Ok(true);
@@ -2330,7 +2785,7 @@ impl KeyRun {
         let nw = (upto - at) as usize;
         let cfg = &km.cfg;
         let base = self.recs.recs.len();
-        // [105]
+        // [136]
         let hits: Vec<Vec<u32>> = self
             .spans
             .chunks(BIN_RUN)
@@ -2359,16 +2814,29 @@ impl KeyRun {
         h.bin_secs += t_bin.elapsed().as_secs_f64();
         let plan_records = cfg.merlin_km_plan_records.max(1) as usize;
         let slot = Arc::new(self.slot.clone());
-        let coefs = |run: &Self| -> Vec<Option<[f32; 4]>> { run.used.iter().map(|&f| km.filter_coef[f as usize]).collect() };
+        let coefs = |run: &Self| -> Vec<Option<[f32; 4]>> { run.used.iter().map(|&b| km.filter_coef[(b >> 16) as usize]).collect() };
+        // [137]
+        let curves = |run: &Self| -> (Vec<u32>, Vec<[f32; 4]>) {
+            let gains = run.used.iter().map(|&b| b & 255).collect();
+            let moves = run
+                .used
+                .iter()
+                .map(|&b| match ((b >> 8) & 255, km.filter_move.get((b >> 16) as usize).copied().flatten()) {
+                    (g, Some(r)) if g != 0 => [r[0], r[1], r[2], g as f32],
+                    _ => [0.0; 4],
+                })
+                .collect();
+            (gains, moves)
+        };
         let mut start = if self.told == 0 {
             Some(if self.streamed {
                 let room = (BUS_BYTES as usize / (8 * (frames + h.carry))).max(self.used.len());
-                Buses::Stream(coefs(self), room)
+                Buses::Stream(coefs(self), curves(self), room)
             } else {
-                Buses::Start(coefs(self))
+                Buses::Start(coefs(self), curves(self))
             })
         } else if self.used.len() > self.told {
-            Some(Buses::Grow(coefs(self)))
+            Some(Buses::Grow(coefs(self), curves(self)))
         } else {
             None
         };
@@ -2381,7 +2849,7 @@ impl KeyRun {
                 e += 1;
             }
             let tb = std::time::Instant::now();
-            // [106]
+            // [138]
             let mut loaded: Vec<(usize, usize)> = Vec::with_capacity(e - w);
             if let Some(sp) = &self.spill {
                 for win in w..e {
@@ -2391,7 +2859,7 @@ impl KeyRun {
                 }
             }
             let kr = &self.recs;
-            // [107]
+            // [139]
             let spans = &self.spans;
             let slices = |win: usize| -> Vec<Vec<u32>> {
                 let parts = held[win].div_ceil(slice_records).max(1);
@@ -2404,7 +2872,7 @@ impl KeyRun {
                 if let Some(&(lo, hi)) = loaded.get(win - w) {
                     (lo..hi).for_each(|i| file(&mut v, i));
                 }
-                // [108]
+                // [140]
                 let filed: Vec<Vec<Vec<u32>>> = spans
                     .par_chunks(BIN_RUN)
                     .zip(&hits)
@@ -2453,6 +2921,7 @@ impl KeyRun {
                     start: start.take(),
                     last: ends_key,
                     warp_begin: std::mem::take(&mut warp_begin),
+                    warp_filter: warp_filter.take(),
                     warp_end,
                     frames,
                     slot: slot.clone(),
@@ -2494,7 +2963,7 @@ impl KeyRun {
     }
 }
 
-/// A record as the parsed render holds a group, 24 bytes where a `RunRec` is \[109\]
+/// A record as the parsed render holds a group, 24 bytes where a `RunRec` is \[141\]
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct KeyRec {
@@ -2508,13 +2977,58 @@ struct KeyRec {
 
 const KEY_REC_CUT: u32 = 1 << 31;
 
+/// Where a `RunRec`'s gain group sits in its flags: the high byte, which the \[142\]
+const REC_GAIN_SHIFT: u16 = 8;
+
+/// A bus by its filter, its filter group and its gain group: `filter << 16 | \[143\]
+fn bus_key(filter: u32, fgroup: u8, group: u8) -> u32 {
+    filter << 16 | (fgroup as u32) << 8 | group as u32
+}
+
+/// A key's bus for each bus key: by filter for the buses with no gain group, \[144\]
+#[derive(Clone, Default)]
+struct Slots {
+    plain: Vec<u32>,
+    gained: Vec<(u32, u32)>,
+}
+
+impl Slots {
+    /// Every filter its own bus, in filter order, and no gain groups.
+    fn identity(filters: usize) -> Self {
+        Self { plain: (0..filters as u32).collect(), gained: Vec::new() }
+    }
+
+    fn get(&self, b: u32) -> u32 {
+        if b & 0xFFFF == 0 {
+            self.plain.get((b >> 16) as usize).copied().unwrap_or(u32::MAX)
+        } else {
+            self.gained.iter().find(|x| x.0 == b).map_or(u32::MAX, |x| x.1)
+        }
+    }
+
+    fn set(&mut self, b: u32, bus: u32) {
+        if b & 0xFFFF == 0 {
+            let f = (b >> 16) as usize;
+            if self.plain.len() <= f {
+                self.plain.resize(f + 1, u32::MAX);
+            }
+            self.plain[f] = bus;
+        } else {
+            self.gained.push((b, bus));
+        }
+    }
+}
+
 /// A tail no CC120 cuts.
 const NO_CUT: u32 = u32::MAX;
 
-/// A record's channel at each end: its gains at the note-on and the note-off, \[110\]
-type ChannelEnds = ([f32; 2], [f32; 2], u64);
+/// A record that is not a continuation of a spliced tail.
+const NO_SPLICE: (u32, f32) = (NO_CUT, 0.0);
 
-/// One key's records of a group, and the tables they index: each layer's \[111\]
+/// A record's channel at each end: its gains at the note-on and the note-off, \[145\]
+type ChannelEnds = ([f32; 2], [f32; 2], u64, u8, u64, f32);
+
+/// One key's records of a group, and the tables they index: each layer's \[146\]
 #[derive(Default)]
 struct KeyRecs {
     recs: Vec<KeyRec>,
@@ -2527,7 +3041,12 @@ impl KeyRecs {
         self.layers[r.lid as usize].0
     }
 
-    /// Frames from a record's note-off to the CC120 that cuts its tail, or \[112\]
+    /// A record's gain group, 0 for none.
+    fn group(&self, r: &KeyRec) -> u8 {
+        self.gains[(r.gid & !KEY_REC_CUT) as usize].3
+    }
+
+    /// Frames from a record's note-off to the CC120 that cuts its tail, or \[147\]
     fn cut_after(&self, r: &KeyRec) -> u32 {
         match self.gains[(r.gid & !KEY_REC_CUT) as usize].2 {
             u64::MAX => NO_CUT,
@@ -2535,38 +3054,57 @@ impl KeyRecs {
         }
     }
 
+    /// For a continuation of a tail CC72 moved under: frames from its note-off \[148\]
+    fn splice(&self, r: &KeyRec) -> (u32, f32) {
+        let g = &self.gains[(r.gid & !KEY_REC_CUT) as usize];
+        match g.4 {
+            u64::MAX => (NO_CUT, 0.0),
+            at => (at.saturating_sub(r.start + r.duration as u64).min(NO_CUT as u64 - 1) as u32, g.5),
+        }
+    }
+
+    /// A record's tail as the windows must reach it: a continuation's starts \[149\]
+    fn reach_tail(&self, r: &KeyRec, tail: usize) -> u64 {
+        match self.splice(r).0 {
+            NO_CUT => tail as u64,
+            after => after as u64 + tail as u64,
+        }
+    }
+
     fn run(&self, r: &KeyRec) -> RunRec {
         let (voice, base) = self.layers[r.lid as usize];
-        let (on, off, _) = self.gains[(r.gid & !KEY_REC_CUT) as usize];
+        let (on, off, _, group, _, _) = self.gains[(r.gid & !KEY_REC_CUT) as usize];
         RunRec {
             start: r.start,
             duration: r.duration,
             voice,
             slot: r.slot as u32,
             count: r.count,
-            flags: if r.gid & KEY_REC_CUT != 0 { REC_CUT } else { 0 },
+            flags: if r.gid & KEY_REC_CUT != 0 { REC_CUT } else { 0 } | (group as u16) << REC_GAIN_SHIFT,
             gain: [base[0] * on[0], base[1] * on[1]],
             gain_end: [base[0] * off[0], base[1] * off[1]],
         }
     }
 }
 
-/// One key group through merlin's front end: its notes paired, then each \[113\]
-fn parse_group(pre: &crate::merlin::keyparse::Prepass, cfg: &Config, bank: &Bank, g: Vec<u8>, warps: Option<&[Arc<crate::merlin::keyparse::Warp>]>, send: Option<&dyn Fn(KeyPart) -> bool>) -> Result<ParsedGroup> {
+/// One key group through merlin's front end: its notes paired, then each \[150\]
+fn parse_group(pre: &crate::merlin::keyparse::Prepass, cfg: &Config, bank: &Bank, g: Vec<u8>, clocks: &Clocks, send: Option<&dyn Fn(KeyPart) -> bool>) -> Result<ParsedGroup> {
     use crate::merlin::keyparse::{extract_par, ExtractOpts, Note};
     use crate::merlin::keyrec::Layers;
     let tg = std::time::Instant::now();
-    // [114]
-    type Sound = (u32, u8, u32, [u8; 5]);
+    // [151]
+    type Sound = (u32, u8, u32, [u8; 5], u8, u16, u8, [u32; 8]);
+    /// A built layer: its row, its delay, its release's length and its params.
+    type Built = (u32, u64, u64, crate::bank::RegionParams, bool);
     struct Key {
         key: u8,
         local: FxHashMap<VoiceKey, u32>,
         descs: Vec<VoiceDesc>,
         out: KeyRecs,
-        sounds: FxHashMap<Sound, Vec<(u32, u64, u64)>>,
+        sounds: FxHashMap<Sound, Arc<[Built]>>,
         lid_of: FxHashMap<(u32, [u32; 2]), u32>,
-        gid_of: FxHashMap<([u32; 4], u64), u32>,
-        warped: std::collections::BTreeMap<u8, Vec<KeyRec>>,
+        gid_of: FxHashMap<([u32; 4], u64, u8, u64, u32), u32>,
+        warped: std::collections::BTreeMap<(u8, u8), Vec<KeyRec>>,
     }
     struct Sub<'a> {
         layers: Layers<'a>,
@@ -2590,16 +3128,46 @@ fn parse_group(pre: &crate::merlin::keyparse::Prepass, cfg: &Config, bank: &Bank
             })
             .collect(),
     };
+    let releases = pre.releases();
+    let envelopes = pre.envelopes();
     let note = |s: &mut Sub, n: Note| {
         let Sub { layers, tmp, keys } = s;
         let k = (n.slot & 127) as u8;
         let Key { local, descs, out, sounds, lid_of, gid_of, warped, .. } = keys.iter_mut().find(|e| e.key == k).expect("a key of this pairing");
-        let mut build = |n: &Note| -> Vec<(u32, u64, u64)> {
+        // [152]
+        let tile = cfg.gate_frames.max(1) as u64;
+        let mut cands: Vec<(u64, u8, u8)> = Vec::new();
+        if cfg.merlin_km_envelope {
+            let (mut a, mut d) = (n.sound[2], n.sound[4]);
+            let list = &envelopes[(n.slot / 128) as usize];
+            for &(e, ca, cd) in &list[list.partition_point(|c| c.0 < n.start)..] {
+                let at = (e / tile + 1) * tile;
+                if at >= n.end || cands.len() == 4 {
+                    break;
+                }
+                if (ca, cd) != (a, d) {
+                    cands.push(((at - n.start).div_ceil(tile) * tile, ca, cd));
+                    (a, d) = (ca, cd);
+                }
+            }
+        }
+        let mut cand_key = [0u32; 8];
+        for (i, &(at, a, d)) in cands.iter().enumerate() {
+            cand_key[2 * i] = at as u32;
+            cand_key[2 * i + 1] = 1 << 16 | (a as u32) << 8 | d as u32;
+        }
+        let mut build = |n: &Note, fg: u8| -> Arc<[Built]> {
             layers.build(n, tmp);
             crate::merlin::keyrec::merge_stereo(tmp);
+            if !cands.is_empty() {
+                for l in tmp.iter_mut() {
+                    l.env = layers.schedule(l, n.sound, l.start - n.start, &cands);
+                }
+            }
             tmp.iter()
                 .map(|l| {
-                    let desc = VoiceDesc { cmd: crate::merlin::bucket::strip_voice(&l.cmd), params: l.params, menv: l.menv, smp_base_r: l.smp_base_r };
+                    let moving = (fg != 0).then_some(crate::merlin::bucket::MovingFilter { group: fg, rest: l.rest_filter });
+                    let desc = VoiceDesc { cmd: crate::merlin::bucket::strip_voice(&l.cmd), params: l.params, menv: l.menv, smp_base_r: l.smp_base_r, moving, env: l.env };
                     let next = descs.len() as u32;
                     let voice = *local.entry(VoiceKey(desc)).or_insert_with(|| {
                         descs.push(desc);
@@ -2609,46 +3177,130 @@ fn parse_group(pre: &crate::merlin::keyparse::Prepass, cfg: &Config, bank: &Bank
                         out.layers.push((voice, l.base));
                         out.layers.len() as u32 - 1
                     });
-                    (lid, l.start - n.start, crate::merlin::kernel::release_frames(&l.params, cfg) as u64)
+                    (lid, l.start - n.start, crate::merlin::kernel::release_frames(&l.params, cfg) as u64, l.params, l.env.n > 0)
                 })
-                .collect()
+                .collect::<Vec<_>>()
+                .into()
         };
-        let sound_of = |n: &Note| -> Sound { (n.preset, n.vel, n.bend, n.sound) };
-        // [115]
+        let sound_of = |n: &Note, fg: u8| -> Sound { (n.preset, n.vel, n.bend, n.sound, fg, n.glide, n.release_cc, cand_key) };
+        // [153]
         let ch = (n.slot / 128) as u8;
-        let clock = warps.map(|w| &*w[ch as usize]).filter(|w| w.moves_at_all());
+        let clock = clocks.pitch.as_ref().map(|w| &*w[ch as usize]).filter(|w| w.moves_at_all());
+        let curve = clocks.gain.as_ref().map(|g| &*g[ch as usize]).filter(|g| g.moves_at_all());
         let mut n = n;
+        if !cfg.merlin_km_release {
+            n.release_cc = n.sound[1];
+        }
         let moved = clock.filter(|w| {
             let plain = Note { bend: crate::fixed::BEND_ONE, ..n };
-            let tail = sounds.entry(sound_of(&plain)).or_insert_with(|| build(&plain)).iter().map(|l| l.2).max().unwrap_or(0);
+            let tail = sounds.entry(sound_of(&plain, 0)).or_insert_with(|| build(&plain, 0)).iter().map(|l| l.2).max().unwrap_or(0);
             let moved = w.moves(n.start, n.end + tail + cfg.steal_fade_frames as u64);
             if moved {
                 n = plain;
             }
             moved
         });
-        let sound = sounds.entry(sound_of(&n)).or_insert_with(|| build(&n));
+        // [154]
+        let gained = curve.is_some_and(|c| {
+            moved.is_some() || {
+                let tail = sounds.entry(sound_of(&n, 0)).or_insert_with(|| build(&n, 0)).iter().map(|l| l.2).max().unwrap_or(0);
+                c.moves(n.start, n.end + tail + cfg.steal_fade_frames as u64)
+            }
+        });
+        if gained {
+            n.gain_on = [1.0; 2];
+            n.gain_off = [1.0; 2];
+        }
+        let mut kind = if moved.is_some() { PASS_PITCH } else { 0 } | if gained { PASS_GAIN } else { 0 };
+        // Only the gain, and a group for it: the key's own run, on its group's buses.
+        let group = if kind == PASS_GAIN { clocks.group.get(ch as usize).copied().unwrap_or(0) } else { 0 };
+        if group != 0 {
+            kind = 0;
+        }
+        // [155]
+        let fcurve = clocks.filt.as_ref().filter(|_| cfg.filter_enabled).map(|f| &*f[ch as usize]).filter(|c| c.moves_at_all());
+        let fmoved = fcurve.is_some_and(|c| {
+            let tail = sounds.entry(sound_of(&n, 0)).or_insert_with(|| build(&n, 0)).iter().map(|l| l.2).max().unwrap_or(0);
+            c.moves(n.start, n.end + tail + cfg.steal_fade_frames as u64)
+        });
+        let fg = if fmoved { clocks.fgroup.get(ch as usize).copied().unwrap_or(0) } else { 0 };
+        if fmoved && fg == 0 {
+            clocks.unfollowed.fetch_add(n.count as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        if fg != 0 && kind & PASS_PITCH != 0 {
+            clocks.bent_moved.fetch_add(n.count as u64, std::sync::atomic::Ordering::Relaxed);
+        }
+        // A count, not a copy: the note's layers stay the cache's.
+        let sound = sounds.entry(sound_of(&n, fg)).or_insert_with(|| build(&n, fg)).clone();
+        if sound.iter().any(|l| l.4) {
+            clocks.enveloped.fetch_add(n.count as u64, std::sync::atomic::Ordering::Relaxed);
+        }
         let tau = |f: u64| moved.map_or(f, |w| w.tau(f).round() as u64);
         let slot = crate::voice::GateTable::slot((n.slot / 128) as u8, k) as u16;
         let cut_at = if n.cut_at == u64::MAX { u64::MAX } else { tau(n.cut_at) };
-        let gk = ([n.gain_on[0].to_bits(), n.gain_on[1].to_bits(), n.gain_off[0].to_bits(), n.gain_off[1].to_bits()], cut_at);
-        let gid = *gid_of.entry(gk).or_insert_with(|| {
-            out.gains.push((n.gain_on, n.gain_off, cut_at));
-            out.gains.len() as u32 - 1
-        });
-        let recs = if moved.is_some() { warped.entry(ch).or_default() } else { &mut out.recs };
-        for &(lid, delay, _) in sound.iter() {
+        // [156]
+        let splices: &[(u64, u8)] = if cfg.merlin_km_release && moved.is_none() && !n.cut && cfg.release_curve == crate::config::EnvelopeCurve::Exponential {
+            let r = &releases[ch as usize];
+            &r[r.partition_point(|c| c.0 <= n.end)..]
+        } else {
+            &[]
+        };
+        for (li, &(lid, delay, tail, p0, scheduled)) in sound.iter().enumerate() {
             let at = n.start + delay;
             let (start, end) = (tau(at), tau(n.end.max(at)));
-            let mut left = n.count;
-            while left > 0 {
-                let count = left.min(u16::MAX as u32);
-                left -= count;
-                recs.push(KeyRec { start, duration: (end - start) as u32, lid, gid: gid | if n.cut { KEY_REC_CUT } else { 0 }, slot, count: count as u16 });
+            // [157]
+            let mut pieces = [(lid, cut_at, u64::MAX, 0f32); 9];
+            let mut np = 1usize;
+            // [158]
+            if !splices.is_empty() && !scheduled {
+                let d = (end - start) as u32;
+                let flat = crate::merlin::kernel::flat_from(&p0, cfg) as u64;
+                let env_d = crate::merlin::kernel::env_at(&p0, cfg, d.saturating_sub(1)) as f64;
+                let (mut from, mut rate, mut left_tail, mut cc, mut log_s) = (end, p0.release_coef as f64, tail, n.release_cc, 0f64);
+                for &(e, v) in splices {
+                    if np == pieces.len() || e >= cut_at || e > from.saturating_add(left_tail) || rate <= 0.0 || rate >= 1.0 {
+                        break;
+                    }
+                    if v == cc {
+                        continue;
+                    }
+                    // [159]
+                    if e - start < flat {
+                        break;
+                    }
+                    let n2 = Note { release_cc: v, ..n };
+                    let built = sounds.entry(sound_of(&n2, fg)).or_insert_with(|| build(&n2, fg));
+                    let Some(&(lid2, _, tail2, p2, _)) = built.get(li) else { break };
+                    let env_e = crate::merlin::kernel::env_at(&p2, cfg, (e - start) as u32) as f64;
+                    log_s += (e - from) as f64 * rate.ln();
+                    if env_e <= 0.0 || env_d <= 0.0 {
+                        break;
+                    }
+                    let gain = (env_d / env_e * log_s.exp()) as f32;
+                    pieces[np - 1].1 = e;
+                    pieces[np] = (lid2, cut_at, e, gain);
+                    np += 1;
+                    clocks.spliced.fetch_add(n.count as u64, std::sync::atomic::Ordering::Relaxed);
+                    (from, rate, left_tail, cc) = (e, p2.release_coef as f64, tail2, v);
+                }
+            }
+            for &(lid, cut, from, gain) in &pieces[..np] {
+                let gk = ([n.gain_on[0].to_bits(), n.gain_on[1].to_bits(), n.gain_off[0].to_bits(), n.gain_off[1].to_bits()], cut, group, from, gain.to_bits());
+                let gid = *gid_of.entry(gk).or_insert_with(|| {
+                    out.gains.push((n.gain_on, n.gain_off, cut, group, from, gain));
+                    out.gains.len() as u32 - 1
+                });
+                let recs = if kind != 0 { warped.entry((clocks.pass_of(ch, kind), kind)).or_default() } else { &mut out.recs };
+                let mut left = n.count;
+                while left > 0 {
+                    let count = left.min(u16::MAX as u32);
+                    left -= count;
+                    recs.push(KeyRec { start, duration: (end - start) as u32, lid, gid: gid | if n.cut { KEY_REC_CUT } else { 0 }, slot, count: count as u16 });
+                }
             }
         }
     };
-    // [116]
+    // [160]
     let mut told = (0usize, 0usize, 0usize);
     let mut records = 0u64;
     let mut part = move |k: &mut Key, frontier: u64| {
@@ -2710,7 +3362,7 @@ struct Stream {
 }
 
 impl Drop for Stream {
-    /// Stops the passes at their next block and waits for the render, so the \[117\]
+    /// Stops the passes at their next block and waits for the render, so the \[161\]
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         self.rx.take();
@@ -2723,13 +3375,13 @@ impl Drop for Stream {
 /// One a backend, so the driver counters' few hundred bytes are not worth a box.
 #[allow(clippy::large_enum_variant)]
 enum Source {
-    /// The whole song's master: the CPU reference's when the backend is made, \[118\]
+    /// The whole song's master: the CPU reference's when the backend is made, \[162\]
     Whole { master: Vec<f32>, end: PassEnd },
     /// The device still rendering keys.
     Keys(Stream),
 }
 
-/// Key-major merlin as a backend, which the driver's output stage and the \[119\]
+/// Key-major merlin as a backend, which the driver's output stage and the \[163\]
 pub struct KeyMajor {
     src: Source,
     pos: usize,
@@ -2741,7 +3393,7 @@ impl KeyMajor {
         Self::with_progress(cfg, bank, midi, spill_dir, MerlinProgress::new())
     }
 
-    /// `new`, its render writing `progress` as it goes and stopping, with \[120\]
+    /// `new`, its render writing `progress` as it goes and stopping, with \[164\]
     pub fn with_progress(cfg: &Config, bank: Arc<Bank>, midi: &Path, spill_dir: &Path, progress: Arc<MerlinProgress>) -> Result<Self> {
         let block_samples = cfg.block_samples();
         if !cfg.merlin_key_major_gpu {
@@ -2778,7 +3430,7 @@ impl KeyMajor {
         Ok(Self { src: Source::Keys(stream), pos: 0, block_samples })
     }
 
-    /// The whole render, interleaved stereo, once it is done; empty while the \[121\]
+    /// The whole render, interleaved stereo, once it is done; empty while the \[165\]
     pub fn master(&self) -> &[f32] {
         match &self.src {
             Source::Whole { master, .. } => master,
@@ -2786,7 +3438,7 @@ impl KeyMajor {
         }
     }
 
-    /// Wait for the last key, and take the master, cut to the render's end as \[122\]
+    /// Wait for the last key, and take the master, cut to the render's end as \[166\]
     fn wait_master(&mut self) -> Result<()> {
         let Source::Keys(s) = &mut self.src else { return Ok(()) };
         let rx = s.rx.as_ref().context("the key-major render was stopped")?;
@@ -2803,9 +3455,14 @@ impl KeyMajor {
         Ok(())
     }
 
-    /// The most of a group's records the render held in memory at once, for \[123\]
+    /// The most of a group's records the render held in memory at once, for \[167\]
     pub fn peak_records(&self) -> u64 {
         self.pass_end().map_or(0, |e| e.peak_records)
+    }
+
+    /// Records the parsed render took out of their key's run for want of \[168\]
+    pub fn split_records(&self) -> u64 {
+        self.pass_end().map_or(0, |e| e.split_records)
     }
 
     fn pass_end(&self) -> Option<PassEnd> {
@@ -2874,7 +3531,7 @@ impl Backend for KeyMajor {
         false
     }
 
-    /// The driver's old end, without its reading the file again: on while \[124\]
+    /// The driver's old end, without its reading the file again: on while \[169\]
     fn prerendered_blocks(&self) -> Option<(u64, u64)> {
         let bs = self.block_samples as u64;
         Some(match &self.src {
@@ -2905,7 +3562,7 @@ mod tests {
     const SHORT: std::time::Duration = std::time::Duration::from_millis(150);
     const LONG: std::time::Duration = std::time::Duration::from_secs(5);
 
-    /// Room is taken up to the limit, and one more waits until the device has \[125\]
+    /// Room is taken up to the limit, and one more waits until the device has \[170\]
     #[test]
     fn the_device_queue_holds_back_past_its_limit_and_lets_go_when_it_has_put() {
         let a = Arc::new(Ahead::new(100));
@@ -2922,7 +3579,7 @@ mod tests {
         assert!(a.reserve(100));
     }
 
-    /// The device's thread going, whatever it was doing, lets the packing \[126\]
+    /// The device's thread going, whatever it was doing, lets the packing \[171\]
     #[test]
     fn a_device_thread_that_is_gone_lets_the_waiting_thread_go() {
         let a = Arc::new(Ahead::new(100));
@@ -2936,7 +3593,7 @@ mod tests {
         assert!(!a.reserve(1), "a closed queue took a window");
     }
 
-    /// The device thread's guard closes the queue when the thread ends in any \[127\]
+    /// The device thread's guard closes the queue when the thread ends in any \[172\]
     #[test]
     fn a_device_thread_that_fails_closes_the_queue_as_it_goes() {
         let a = Arc::new(Ahead::new(100));
@@ -2955,14 +3612,14 @@ mod tests {
     }
 
     fn wave(id: u32, need: usize) -> Wave {
-        Wave { cmd: SpawnCmd::default(), params: bytemuck::Zeroable::zeroed(), need, key: WaveKey { smp_base: id, smp_base_r: id, ..WaveKey::default() } }
+        Wave { cmd: SpawnCmd::default(), params: bytemuck::Zeroable::zeroed(), env: Default::default(), need, key: WaveKey { smp_base: id, smp_base_r: id, ..WaveKey::default() } }
     }
 
     fn head(wave: u32) -> HeadNote {
         HeadNote { wave, start: 0, from: 0, d: 1, dj: 0, r: 0.5, gain: [1.0; 2], gain_end: [1.0; 2], fade: 0, release: 0, bus: 0, weight: 1, env_ratio: 1.0 }
     }
 
-    /// A slice reading `waves`, each `(id, need)`, with an entry, an impulse \[128\]
+    /// A slice reading `waves`, each `(id, need)`, with an entry, an impulse \[173\]
     fn slice(waves: &[(u32, usize)], notes: u64) -> KeyPlan {
         let wv: Vec<Wave> = waves.iter().map(|&(id, need)| wave(id, need)).collect();
         let entries: Vec<Entry> = (0..waves.len() as u32).map(|i| Entry { wave: i, dj: 0, skip: 0, depth: waves[i as usize].0 }).collect();
@@ -2980,10 +3637,10 @@ mod tests {
         WindowPart { w, plans, ends }
     }
 
-    /// The pool's budget cuts a key's windows into runs, and cuts a window that \[129\]
+    /// The pool's budget cuts a key's windows into runs, and cuts a window that \[174\]
     #[test]
     fn a_window_over_a_pool_is_cut_by_waveform() {
-        // [130]
+        // [175]
         let big = vec![
             slice(&[(1, 100), (2, 100), (3, 50)], 7),
             slice(&[(2, 120), (4, 400)], 5),
@@ -3029,7 +3686,7 @@ mod tests {
         assert_eq!(got, vec![(1, 1), (2, 2), (3, 1), (4, 1), (5, 1)], "every note read once");
     }
 
-    /// A wave's slices never part: a slice's waves go where their class goes, \[131\]
+    /// A wave's slices never part: a slice's waves go where their class goes, \[176\]
     #[test]
     fn a_wave_read_by_two_slices_is_one_class() {
         let big = vec![slice(&[(1, 10), (2, 200)], 1), slice(&[(2, 250), (3, 200)], 1)];
@@ -3039,5 +3696,209 @@ mod tests {
             order.iter().map(|k| k.smp_base).collect()
         }).collect();
         assert_eq!(classes, vec![vec![1, 2], vec![3]]);
+    }
+}
+
+/// What a parsed render on the device tells its collector. Here and not in \[177\]
+#[cfg(test)]
+mod telemetry_tests {
+    use super::*;
+    use crate::merlin::telemetry::Reading;
+    use crate::testkit::{bend_msg, event_midi, set_bend_range, simple_sf2};
+    use std::path::PathBuf;
+
+    fn gpu_available() -> bool {
+        let found = wgpu::Instance::new(&wgpu::InstanceDescriptor::default())
+            .enumerate_adapters(wgpu::Backends::all())
+            .iter()
+            .any(|a| a.get_info().device_type != wgpu::DeviceType::Cpu);
+        if !found {
+            eprintln!("skipping: no GPU");
+        }
+        found
+    }
+
+    fn cfg() -> Config {
+        Config {
+            block_frames: 2048,
+            merlin_key_major: true,
+            merlin_key_major_gpu: true,
+            merlin_key_parse: true,
+            merlin_km_window: 1 << 16,
+            ..Config::default()
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-scratch").join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Four keys. On key 60 nine channels, each with a CC7 curve of its own: a \[178\]
+    fn material(path: &Path) {
+        let mut evs: Vec<(f64, [u8; 3], usize)> = set_bend_range(11, 2).to_vec();
+        for ch in 0..9u8 {
+            let t = 0.05 + ch as f64 * 0.003;
+            evs.push((t, [0x90 | ch, 60, 90], 3));
+            evs.push((t + 1.0, [0x80 | ch, 60, 0], 3));
+            for i in 0..=10u8 {
+                evs.push((0.3 + i as f64 * 0.02, [0xB0 | ch, 7, 20 + ch * 5 + i * 3], 3));
+            }
+        }
+        for (i, key) in [48u8, 64, 72].into_iter().enumerate() {
+            evs.push((0.1 + i as f64 * 0.2, [0x9A, key, 80], 3));
+            evs.push((0.6 + i as f64 * 0.2, [0x8A, key, 0], 3));
+        }
+        evs.push((0.2, [0x9B, 64, 100], 3));
+        evs.push((0.5, bend_msg(11, 12000), 3));
+        evs.push((1.2, [0x8B, 64, 0], 3));
+        evs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+        event_midi(path, &evs).unwrap();
+    }
+
+    const KEYS_PLAYED: [u8; 4] = [48, 60, 64, 72];
+
+    struct Done {
+        result: Result<Vec<f32>>,
+        split: u64,
+        progress: Arc<MerlinProgress>,
+        read: Option<Reading>,
+    }
+
+    /// The whole render, with a collector as the session would attach one, or \[179\]
+    fn run(c: &Config, name: &str, collect: bool, cancelled: bool) -> Done {
+        let dir = scratch(name);
+        let (sf, midi) = (dir.join("sine.sf2"), dir.join("m.mid"));
+        simple_sf2(&sf, c.sample_rate).unwrap();
+        material(&midi);
+        let bank = Arc::new(crate::load_bank(&sf, c).unwrap());
+        let progress = MerlinProgress::new();
+        let t = collect.then(|| progress.attach_telemetry(c.profile));
+        if cancelled {
+            progress.cancel();
+        }
+        let mut km = KeyMajor::with_progress(c, bank, &midi, &dir, progress.clone()).unwrap();
+        let result = km.wait_master().map(|_| km.master().to_vec());
+        let split = km.split_records();
+        drop(km);
+        Done { result, split, progress, read: t.map(|t| t.take()) }
+    }
+
+    fn reports(r: &Reading) -> Vec<(u8, u64)> {
+        r.keys.iter().map(|&(k, s)| (k, s.reports)).collect()
+    }
+
+    fn same_bits(a: &[f32], b: &[f32]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+    }
+
+    /// Everything once, from a device opened without timestamps, and not a bit \[180\]
+    #[test]
+    fn a_watched_render_reports_its_milestones_and_keeps_its_bytes() {
+        if !gpu_available() {
+            return;
+        }
+        let name = "km_telemetry_plain";
+        let c = cfg();
+        let bare = run(&c, name, false, false).result.unwrap();
+        assert!(bare.iter().any(|&x| x != 0.0), "rendered silence");
+
+        let d = run(&c, name, true, false);
+        assert!(same_bits(&bare, &d.result.unwrap()), "a collector changed the render");
+        let r = d.read.unwrap();
+        let ids = crate::merlin::kmgpu::KmGpu::new(&c).unwrap().adapter_ids();
+        assert_eq!(r.adapter.map(|a| (a.vendor_id, a.device_id)), Some(ids));
+        let p = r.prepass.unwrap();
+        assert_eq!(p.data.note_ons, 13);
+        assert!(p.data.events > 26, "{} events", p.data.events);
+        assert!(p.data.store_bytes_events.is_some_and(|(b, e)| b > 0 && e > 0));
+        assert_eq!(reports(&r), KEYS_PLAYED.map(|k| (k, 1)), "one run a key, with nothing bent or split");
+        assert!(r.detail.is_empty() && r.detail_lost == 0, "passes in detail without --profile");
+        let end = r.rendered.unwrap();
+        let t = end.data;
+        assert!(t.gpu.is_none(), "device times from a device with no timestamps");
+        assert!((t.warped_notes, t.filter_unfollowed_notes) == (None, None), "counts of what was not on");
+        assert_eq!(t.windows_ended, d.progress.snapshot().windows);
+        assert!(t.peak_group_records > 0 && t.split_records == 0);
+        assert!(t.host.device_thread_idle_us > 0 && t.host.pack_us > 0);
+        assert!(t.host.direct_within_convolution_us <= t.host.convolution_us);
+        // The pre-pass is inside the render's time, and they are said in order.
+        assert!(t.render_us >= p.data.scan_us && p.at_us <= end.at_us && end.at_us <= r.mastering_us.unwrap());
+
+        let profiled = Config { profile: true, ..c };
+        let d = run(&profiled, name, true, false);
+        assert!(same_bits(&bare, &d.result.unwrap()), "--profile changed the render");
+        let r = d.read.unwrap();
+        assert_eq!((r.detail.len() as u64, r.reports), (4, 4));
+        let mut dev = crate::merlin::kmgpu::KmGpu::new(&profiled).unwrap();
+        dev.time_device();
+        let gpu = r.rendered.unwrap().data.gpu;
+        assert_eq!(gpu.is_some(), dev.times.is_some(), "device times are there exactly when the device has timestamps");
+        if let Some(g) = gpu {
+            assert!(g.sustains_us > 0 && g.filters_mix_carry_us > 0, "{g:?}");
+        }
+    }
+
+    /// A key's bent notes and the runs it is split into come back to it: more \[181\]
+    #[test]
+    fn a_key_revisited_is_more_reports_of_one_key() {
+        if !gpu_available() {
+            return;
+        }
+        let bent = Config { merlin_km_warp: true, merlin_km_gain: true, merlin_km_filter: true, ..cfg() };
+        let split = Config { merlin_km_split_bytes: 1, ..bent.clone() };
+        let streamed = Config { merlin_km_stream_notes: 0, merlin_km_stream_part: 2, ..split.clone() };
+        for (what, c, splits) in [("bent", bent, false), ("split", split, true), ("split, streamed", streamed, true)] {
+            let d = run(&c, "km_telemetry_again", true, false);
+            d.result.unwrap();
+            let r = d.read.unwrap();
+            let by = reports(&r);
+            assert_eq!(by.iter().map(|k| k.0).collect::<Vec<_>>(), KEYS_PLAYED, "{what}: the keys");
+            assert_eq!(by.iter().map(|k| k.1).sum::<u64>(), r.reports, "{what}: the reports");
+            let of = |key: u8| by.iter().find(|k| k.0 == key).unwrap().1;
+            assert!(of(64) > 1, "{what}: a bent key reported {} times", of(64));
+            assert_eq!(of(60) > 1, splits, "{what}: key 60 reported {} times", of(60));
+            let s = d.progress.snapshot();
+            assert_eq!((s.keys_done, s.keys_total), (4, 4), "{what}: keys done");
+            let t = r.rendered.unwrap().data;
+            assert_eq!((t.split_records, t.split_records > 0), (d.split, splits), "{what}: records split off");
+            assert_eq!(t.windows_ended, s.windows, "{what}: windows");
+            assert!(t.warped_notes.is_some_and(|n| n > 0), "{what}: {:?} notes bent", t.warped_notes);
+            assert_eq!(t.filter_unfollowed_notes, Some(0), "{what}: a filter count of nothing is a count");
+        }
+    }
+
+    /// A render that fails or is stopped before its master is read back says \[182\]
+    #[test]
+    fn a_render_that_ends_early_has_no_totals() {
+        if !gpu_available() {
+            return;
+        }
+        let failing = Config { merlin_km_fail_device_at: 2, ..cfg() };
+        let d = run(&failing, "km_telemetry_failed", true, false);
+        let e = d.result.expect_err("the device was to fail");
+        assert!(format!("{e:#}").contains("the device failed at window 2"), "{e:#}");
+        let r = d.read.unwrap();
+        assert!(r.adapter.is_some() && r.prepass.is_some());
+        assert!(r.rendered.is_none() && r.mastering_us.is_none(), "a failed render gave totals");
+
+        let d = run(&cfg(), "km_telemetry_stopped", true, true);
+        assert!(d.result.is_err());
+        let r = d.read.unwrap();
+        assert!(r.adapter.is_some());
+        assert!(r.rendered.is_none() && r.mastering_us.is_none(), "a stopped render gave totals");
+    }
+
+    /// The device's kinds of work in the order it keeps them, and seconds \[183\]
+    #[test]
+    fn device_times_go_by_kind() {
+        let g = gpu_times([1e-6, 2e-6, 3e-6, 4e-6, 5e-6, 6e-6, 7e-6, 7.6e-6], 3);
+        assert_eq!(g.omitted_intervals, 3);
+        assert_eq!(
+            [g.spectra_us, g.direct_us, g.convolution_us, g.heads_us, g.master_growth_us, g.key_clears_us, g.sustains_us, g.filters_mix_carry_us],
+            [1, 2, 3, 4, 5, 6, 7, 8]
+        );
+        assert_eq!((micros(0.0), micros(-1e-9), micros(59.72)), (0, 0, 59_720_000));
     }
 }

@@ -765,15 +765,32 @@ fn sysex_event(p: &[u8]) -> Event {
     Event::Other
 }
 
-/// How much of a file `uses_extended_keys` reads, so that asking costs a \[40\]
+/// How much of a file `scan_extended_keys` reads, so that asking costs a \[40\]
 const EXTENDED_PER_TRACK: u64 = 128 * 1024;
 const EXTENDED_TRACKS: usize = 1024;
 const EXTENDED_TOTAL: u64 = 16 << 20;
 
-/// Whether a file has a note-on whose key is over 127, which is how a file \[41\]
-pub fn uses_extended_keys(path: impl AsRef<Path>) -> Result<bool> {
+/// What the start of a file's tracks say about the 31-EDO template (`edo31`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExtendedKeys {
+    /// A note-on whose key is over 127. Such a key is not MIDI, and without \[41\]
+    pub over_127: bool,
+    /// A MIDI Tuning Standard scale/octave message, which a template file's \[42\]
+    pub scale_tuning: bool,
+}
+
+impl ExtendedKeys {
+    /// Whether the file is written for the 31-EDO template: a key over 127 \[43\]
+    pub fn template(self) -> bool {
+        self.over_127 && self.scale_tuning
+    }
+}
+
+/// Look at the start of each track for a note key over 127 and a scale/octave \[44\]
+pub fn scan_extended_keys(path: impl AsRef<Path>) -> Result<ExtendedKeys> {
     let path = path.as_ref();
     let h = SmfHeader::read(path)?;
+    let mut found = ExtendedKeys::default();
     let mut read = 0u64;
     for &(off, len) in h.tracks.iter().take(EXTENDED_TRACKS) {
         if read >= EXTENDED_TOTAL {
@@ -783,8 +800,13 @@ pub fn uses_extended_keys(path: impl AsRef<Path>) -> Result<bool> {
         let mut r = TrackReader::open(path, off, len, TRACK_BUF)?;
         r.key_mask = 0xFF;
         while let Some(ev) = r.next_event() {
-            if matches!(ev, Event::NoteOn { key, .. } if key > 127) {
-                return Ok(true);
+            match ev {
+                Event::NoteOn { key, .. } if key > 127 => found.over_127 = true,
+                Event::Tune { .. } => found.scale_tuning = true,
+                _ => {}
+            }
+            if found.template() {
+                return Ok(found);
             }
             if len - r.unread() >= want {
                 break;
@@ -792,19 +814,29 @@ pub fn uses_extended_keys(path: impl AsRef<Path>) -> Result<bool> {
         }
         read += want;
     }
-    Ok(false)
+    Ok(found)
 }
 
-/// What a standard MIDI file says about itself before any event is decoded: \[42\]
+/// Whether a file has a note-on whose key is over 127 at the start of a track. \[45\]
+pub fn uses_extended_keys(path: impl AsRef<Path>) -> Result<bool> {
+    Ok(scan_extended_keys(path)?.over_127)
+}
+
+/// Whether a file is written for the 31-EDO template, so that a render plays it \[46\]
+pub fn written_for_31edo(path: impl AsRef<Path>) -> Result<bool> {
+    Ok(scan_extended_keys(path)?.template())
+}
+
+/// What a standard MIDI file says about itself before any event is decoded: \[47\]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SmfHeader {
     pub format: u16,
     pub division: Division,
-    /// Tracks the MThd chunk claims. A truncated or hand-edited file can \[43\]
+    /// Tracks the MThd chunk claims. A truncated or hand-edited file can \[48\]
     pub declared_tracks: u16,
-    /// `(data offset, length)` of every MTrk chunk, each length clamped to \[44\]
+    /// `(data offset, length)` of every MTrk chunk, each length clamped to \[49\]
     pub tracks: Vec<(u64, u64)>,
-    /// MTrk chunks whose declared length ran past the end of the file, which \[45\]
+    /// MTrk chunks whose declared length ran past the end of the file, which \[50\]
     pub truncated_tracks: u32,
     /// Bytes after the last chunk that are not chunks: exporter padding.
     pub trailing_bytes: u64,
@@ -837,7 +869,7 @@ impl SmfHeader {
             }
         };
 
-        // [46]
+        // [51]
         let mut offset = 8 + hdr_len;
         let mut tracks: Vec<(u64, u64)> = Vec::new();
         let mut truncated_tracks = 0u32;
@@ -858,7 +890,7 @@ impl SmfHeader {
                 }
                 tracks.push((data_start, len));
             } else if len == 0 {
-                // [47]
+                // [52]
                 trailing_bytes = file_len - offset;
                 break;
             }
@@ -877,20 +909,31 @@ impl SmfHeader {
     }
 }
 
-/// What a per-track render reads: some of a file's tracks, timed by the whole \[48\]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrackSelection {
-    /// Tracks to read, 0-based: the one being rendered, and the setup tracks \[49\]
-    pub tracks: Vec<usize>,
-    /// Every FF 51 in the file, in the merged stream's order. Played in place \[50\]
-    pub tempo: Arc<[(u64, u32)]>,
-    /// The file's chunk table, as the scan read it. Shared for the same \[51\]
-    pub header: Arc<SmfHeader>,
-    /// The tick of the whole file's last event other than a tempo change. The \[52\]
-    pub end_tick: u64,
+/// A controller, program, bend or tuning event some track sent, as the tracks \[53\]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelEvent {
+    pub tick: u64,
+    /// The track that sent it, 0-based.
+    pub track: u32,
+    pub ev: Event,
 }
 
-/// A k-way merge of some tracks on one thread: each track's reader, the event \[53\]
+/// What a per-track render reads: some of a file's tracks, timed by the whole \[54\]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackSelection {
+    /// Tracks to read, 0-based: the one being rendered, and the setup tracks \[55\]
+    pub tracks: Vec<usize>,
+    /// Every FF 51 in the file, in the merged stream's order. Played in place \[56\]
+    pub tempo: Arc<[(u64, u32)]>,
+    /// The file's chunk table, as the scan read it. Shared for the same \[57\]
+    pub header: Arc<SmfHeader>,
+    /// The tick of the whole file's last event other than a tempo change. The \[58\]
+    pub end_tick: u64,
+    /// `SetupTracks::Channel`: what every track of the file sends to the \[59\]
+    pub shared: Option<Arc<[ChannelEvent]>>,
+}
+
+/// A k-way merge of some tracks on one thread: each track's reader, the event \[60\]
 pub(crate) struct Merge {
     readers: Vec<TrackReader>,
     /// (tick, track index) so ties break on track order, deterministically.
@@ -899,7 +942,7 @@ pub(crate) struct Merge {
 }
 
 impl Merge {
-    /// The readers as they stand, each holding the event it decoded last, if \[54\]
+    /// The readers as they stand, each holding the event it decoded last, if \[61\]
     fn new(readers: Vec<TrackReader>, pending: Vec<Option<Event>>) -> Self {
         let heap = readers
             .iter()
@@ -913,7 +956,7 @@ impl Merge {
 
     #[inline]
     fn next(&mut self) -> Option<(u64, Event)> {
-        // [55]
+        // [62]
         let mut top = self.heap.peek_mut()?;
         let Reverse((tick, idx)) = *top;
         let i = idx as usize;
@@ -925,7 +968,7 @@ impl Merge {
                 // One sift-down. The track keeps its slot in the heap.
                 *top = Reverse((self.readers[i].tick, idx));
             }
-            // [56]
+            // [63]
             None => {
                 std::collections::binary_heap::PeekMut::pop(top);
             }
@@ -971,7 +1014,7 @@ impl Held {
     }
 }
 
-/// What it takes to open a stream's readers again, from anywhere: the file, \[57\]
+/// What it takes to open a stream's readers again, from anywhere: the file, \[64\]
 pub(crate) struct Layout {
     path: PathBuf,
     /// `(data offset, length)` of each track the stream reads, in its order.
@@ -981,7 +1024,7 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
-    /// A reader of the stream's track `t` at its start, with a window of \[58\]
+    /// A reader of the stream's track `t` at its start, with a window of \[65\]
     fn reader(&self, t: usize, window: usize) -> Result<TrackReader> {
         let (off, len) = self.chunks[t];
         let mut r = TrackReader::open(&self.path, off, len, window)?;
@@ -991,21 +1034,25 @@ impl Layout {
     }
 }
 
-/// Tick-ordered merge of every track in a standard MIDI file, or of the tracks \[59\]
+/// Tick-ordered merge of every track in a standard MIDI file, or of the tracks \[66\]
 pub struct MidiStream {
-    /// The merge, while it runs on the caller's thread. Its readers move to \[60\]
+    /// The merge, while it runs on the caller's thread. Its readers move to \[67\]
     merge: Merge,
-    /// The merge on worker threads, from the first event on when `threads` is \[61\]
+    /// The merge on worker threads, from the first event on when `threads` is \[68\]
     par: Option<par::Par>,
     threads: usize,
-    /// Events a worker's chunk holds; 0 for `par`'s own choice. The tests set \[62\]
+    /// Events a worker's chunk holds; 0 for `par`'s own choice. The tests set \[69\]
     chunk: usize,
     layout: Arc<Layout>,
     /// Sum of every track chunk's length, for `bytes_read`.
     bytes_total: u64,
-    /// A selection's tempo map, played beside the tracks, and how far it has \[63\]
+    /// A selection's tempo map, played beside the tracks, and how far it has \[70\]
     tempo: Arc<[(u64, u32)]>,
     tempo_pos: usize,
+    /// `TrackSelection::shared`, how far it has got, and the track whose own \[71\]
+    shared: Option<Arc<[ChannelEvent]>>,
+    shared_pos: usize,
+    own: u32,
     /// `TrackSelection::end_tick`, for a selection.
     end_tick: Option<u64>,
     pub division: Division,
@@ -1020,7 +1067,7 @@ impl MidiStream {
         Self::open_keys(path, false, READ_BUDGET)
     }
 
-    /// `open`, reading note keys as the 31-EDO template writes them -- \[64\]
+    /// `open`, reading note keys as the 31-EDO template writes them -- \[72\]
     pub fn open_keys(path: impl AsRef<Path>, wide: bool, read_budget: u64) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
         let h = SmfHeader::read(&path)?;
@@ -1028,12 +1075,12 @@ impl MidiStream {
         Self::from_header(path, &h, &all, None, wide, read_budget)
     }
 
-    /// Read only the tracks `sel` names, with every port folded onto port A \[65\]
+    /// Read only the tracks `sel` names, with every port folded onto port A \[73\]
     pub fn open_tracks(path: impl AsRef<Path>, sel: &TrackSelection) -> Result<Self> {
         Self::open_tracks_keys(path, sel, false, READ_BUDGET)
     }
 
-    /// `open_tracks`, with `open_keys`' `wide` and `read_budget`. The budget \[66\]
+    /// `open_tracks`, with `open_keys`' `wide` and `read_budget`. The budget \[74\]
     pub fn open_tracks_keys(path: impl AsRef<Path>, sel: &TrackSelection, wide: bool,
         read_budget: u64) -> Result<Self> {
         let path = path.as_ref().to_path_buf();
@@ -1041,6 +1088,9 @@ impl MidiStream {
         let mut tracks = sel.tracks.clone();
         tracks.sort_unstable();
         tracks.dedup();
+        if sel.shared.is_some() && tracks.len() != 1 {
+            bail!("a selection with shared channel events names one track, not {}", tracks.len());
+        }
         if let Some(&bad) = tracks.iter().find(|&&t| t >= h.tracks.len()) {
             bail!(
                 "{}: there is no track {}; the file has {}",
@@ -1054,7 +1104,7 @@ impl MidiStream {
 
     fn from_header(path: PathBuf, h: &SmfHeader, tracks: &[usize], sel: Option<&TrackSelection>,
         wide: bool, read_budget: u64) -> Result<Self> {
-        // [67]
+        // [75]
         let whole = sel.is_none();
         if whole && h.trailing_bytes > 0 {
             log::warn!(
@@ -1078,10 +1128,10 @@ impl MidiStream {
         let layout = Arc::new(Layout {
             path: path.clone(),
             chunks: tracks.iter().map(|&t| h.tracks[t]).collect(),
-            fold_ports: sel.is_some(),
+            fold_ports: sel.is_some_and(|s| s.shared.is_none()),
             key_mask: if wide { 0xFF } else { 0x7F },
         });
-        // [68]
+        // [76]
         let lens: Vec<u64> = layout.chunks.iter().map(|&(_, len)| len).collect();
         let window = window_share(&lens, read_budget);
         let mut readers = Vec::with_capacity(tracks.len());
@@ -1101,6 +1151,9 @@ impl MidiStream {
             bytes_total: tracks.iter().map(|&t| h.tracks[t].1).sum(),
             tempo: sel.map_or_else(|| Arc::from(Vec::new()), |s| s.tempo.clone()),
             tempo_pos: 0,
+            shared: sel.and_then(|s| s.shared.clone()),
+            shared_pos: 0,
+            own: tracks.first().map_or(0, |&t| t as u32),
             end_tick: sel.map(|s| s.end_tick),
             division: h.division,
             format: h.format,
@@ -1109,8 +1162,8 @@ impl MidiStream {
         })
     }
 
-    /// For a selection, the frame at `rate` its `end_tick` falls on, which is \[69\]
-    pub fn end_frame(&self, rate: u32, timing: TempoTiming) -> Option<u64> {
+    /// For a selection, the frame at `rate` its `end_tick` falls on, which is \[77\]
+    pub fn end_frame(&self, rate: u32, timing: impl Into<Timing>) -> Option<u64> {
         let end = self.end_tick?;
         let mut clock = TempoClock::with_timing(self.division, rate, timing);
         for &(tick, us) in self.tempo.iter().take_while(|&&(tick, _)| tick <= end) {
@@ -1130,7 +1183,7 @@ impl MidiStream {
         self.bytes_total
     }
 
-    /// Bytes of track data decoded so far. \[70\]
+    /// Bytes of track data decoded so far. \[78\]
     pub fn bytes_read(&self) -> u64 {
         let unread = match &self.par {
             Some(p) => p.unread(),
@@ -1139,12 +1192,12 @@ impl MidiStream {
         self.bytes_total.saturating_sub(unread)
     }
 
-    /// Time spent waiting for the worker threads to hand over events: what the \[71\]
+    /// Time spent waiting for the worker threads to hand over events: what the \[79\]
     pub fn waited(&self) -> std::time::Duration {
         self.par.as_ref().map_or(std::time::Duration::ZERO, par::Par::waited)
     }
 
-    /// Merge on `threads` worker threads from the first event on, or on the \[72\]
+    /// Merge on `threads` worker threads from the first event on, or on the \[80\]
     pub fn set_threads(&mut self, threads: usize) {
         debug_assert!(self.par.is_none(), "the merge has already started");
         self.threads = threads;
@@ -1157,7 +1210,7 @@ impl MidiStream {
         self.chunk = chunk;
     }
 
-    /// Where every track is, for a snapshot: how far into its chunk, and the \[73\]
+    /// Where every track is, for a snapshot: how far into its chunk, and the \[81\]
     pub fn save_state(&self, e: &mut Enc) -> Result<()> {
         e.len_of(self.layout.chunks.len());
         match &self.par {
@@ -1173,10 +1226,14 @@ impl MidiStream {
             }
         }
         e.u64(self.tempo_pos as u64);
+        // [82]
+        if self.shared.is_some() {
+            e.u64(self.shared_pos as u64);
+        }
         Ok(())
     }
 
-    /// Go on from a saved position. The stream must have been opened on the \[74\]
+    /// Go on from a saved position. The stream must have been opened on the \[83\]
     pub fn load_state(&mut self, d: &mut Dec) -> Result<()> {
         if let Some(p) = self.par.take() {
             self.merge = p.stop().unwrap_or_else(|e| std::panic::resume_unwind(e));
@@ -1196,10 +1253,17 @@ impl MidiStream {
             bail!("the saved tempo position is past the end of the tempo map");
         }
         self.tempo_pos = pos;
+        if let Some(shared) = &self.shared {
+            let pos = d.u64()? as usize;
+            if pos > shared.len() {
+                bail!("the saved position in the shared channel events is past their end");
+            }
+            self.shared_pos = pos;
+        }
         Ok(())
     }
 
-    /// Next event in tick order, or None at the end of the file. \[75\]
+    /// Next event in tick order, or None at the end of the file. \[84\]
     #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> Option<(u64, Event)> {
         if self.end_tick.is_some() {
@@ -1208,14 +1272,22 @@ impl MidiStream {
         self.next_merged()
     }
 
-    /// A selection's next event: its tempo map merged with its tracks, whose \[76\]
+    /// A selection's next event: its tempo map merged with its tracks, whose \[85\]
     fn next_selected(&mut self) -> Option<(u64, Event)> {
         loop {
+            let shared = self.peek_shared();
             if let Some(&(tick, us)) = self.tempo.get(self.tempo_pos) {
                 // First on a tie; see `open_tracks` for why that moves nothing.
-                if self.peek_tick().is_none_or(|t| tick <= t) {
+                if self.peek_tick().is_none_or(|t| tick <= t) && shared.is_none_or(|s| tick <= s.tick) {
                     self.tempo_pos += 1;
                     return Some((tick, Event::Tempo(us)));
+                }
+            }
+            if let Some(s) = shared {
+                // [86]
+                if self.peek_tick().is_none_or(|t| (s.tick, s.track) < (t, self.own)) {
+                    self.shared_pos += 1;
+                    return Some((s.tick, s.ev));
                 }
             }
             match self.next_merged()? {
@@ -1223,6 +1295,19 @@ impl MidiStream {
                 e => return Some(e),
             }
         }
+    }
+
+    /// The next shared event another track sent.
+    #[inline]
+    fn peek_shared(&mut self) -> Option<ChannelEvent> {
+        let shared = self.shared.as_ref()?;
+        while let Some(&s) = shared.get(self.shared_pos) {
+            if s.track != self.own {
+                return Some(s);
+            }
+            self.shared_pos += 1;
+        }
+        None
     }
 
     #[inline]
@@ -1258,10 +1343,10 @@ impl MidiStream {
 /// How a tempo change moves [`TempoClock`]: `--tempo-timing`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TempoTiming {
-    /// BASSMIDI's own MIDI file player, and so Keppy's MIDI Converter: a change \[77\]
+    /// BASSMIDI's own MIDI file player, and so Keppy's MIDI Converter: a change \[87\]
     #[default]
     Bassmidi,
-    /// The tempo map exactly: every event on the first whole sample at or after \[78\]
+    /// The tempo map exactly: every event on the first whole sample at or after \[88\]
     Exact,
 }
 
@@ -1282,28 +1367,46 @@ impl TempoTiming {
     }
 }
 
-/// Converts ticks to absolute output frames the way BASSMIDI does, tracking \[79\]
+/// Everything that decides which frame an event is on, `Config::timing`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Timing {
+    pub tempo: TempoTiming,
+    /// A realtime player to deliver the events, if one is imitated.
+    pub rts: Option<crate::rts::Settings>,
+}
+
+impl From<TempoTiming> for Timing {
+    fn from(tempo: TempoTiming) -> Self {
+        Timing { tempo, rts: None }
+    }
+}
+
+/// Converts ticks to absolute output frames the way BASSMIDI does, tracking \[89\]
 #[derive(Debug, Clone)]
 pub struct TempoClock {
     division: Division,
     sample_rate: u64,
     /// Which way a tempo change moves the clock. From the configuration.
     timing: TempoTiming,
-    /// Under the exact timing, how far past `base_frame` the tick `base_tick` \[80\]
+    /// Under the exact timing, how far past `base_frame` the tick `base_tick` \[90\]
     carry: u64,
     /// The whole frame the current tempo took effect on.
     base_frame: u64,
     /// The tick of the tempo change that set it.
     base_tick: u64,
-    /// How far past `base_tick` the tick position had already run by \[81\]
+    /// How far past `base_tick` the tick position had already run by \[91\]
     overshoot: f64,
     /// Ticks to frames is `ticks * num / den` under the current tempo.
     num: u64,
     den: u64,
     /// `overshoot` in frames of the current tempo, `overshoot * num / den`.
     overshoot_frames: f64,
-    /// The last tick `frame_at_cached` was asked about and the answer, under \[82\]
+    /// The last tick `frame_at_cached` was asked about and the answer, under \[92\]
     memo: Option<(u64, f64)>,
+    /// Who delivers the events. Configuration, like `timing`, and with nothing \[93\]
+    player: Option<crate::rts::Player>,
+    /// For `frame_at_cached`: a frame that was asked of `player`, and what it \[94\]
+    held: (u64, u64),
 }
 
 impl TempoClock {
@@ -1312,11 +1415,12 @@ impl TempoClock {
         Self::with_timing(division, sample_rate, TempoTiming::Bassmidi)
     }
 
-    pub fn with_timing(division: Division, sample_rate: u32, timing: TempoTiming) -> Self {
+    pub fn with_timing(division: Division, sample_rate: u32, timing: impl Into<Timing>) -> Self {
+        let timing = timing.into();
         let mut c = TempoClock {
             division,
             sample_rate: sample_rate as u64,
-            timing,
+            timing: timing.tempo,
             carry: 0,
             base_frame: 0,
             base_tick: 0,
@@ -1325,12 +1429,14 @@ impl TempoClock {
             den: 1,
             overshoot_frames: 0.0,
             memo: None,
+            player: timing.rts.map(|s| crate::rts::Player::new(&s, sample_rate)),
+            held: (0, 0),
         };
         c.set_ratio(500_000); // 120 bpm until told otherwise
         c
     }
 
-    /// Take a new tempo's ratio, and the carried overshoot in its frames. The \[83\]
+    /// Take a new tempo's ratio, and the carried overshoot in its frames. The \[95\]
     fn set_ratio(&mut self, us_per_qn: u64) {
         (self.num, self.den) = match self.division {
             Division::Ppq(ppq) => (us_per_qn * self.sample_rate, 1_000_000 * ppq.max(1) as u64),
@@ -1341,7 +1447,7 @@ impl TempoClock {
         self.overshoot_frames = self.overshoot * self.num as f64 / self.den as f64;
     }
 
-    /// Whole frames from `base_frame` to the first one whose tick position has \[84\]
+    /// Whole frames from `base_frame` to the first one whose tick position has \[96\]
     #[inline]
     fn frames_to(&self, tick: u64) -> u64 {
         let d = tick.saturating_sub(self.base_tick);
@@ -1354,12 +1460,12 @@ impl TempoClock {
                 ((exact / den) as u64, (exact % den) as u64)
             }
         };
-        // [85]
+        // [97]
         let frac = rem as f64 / self.den as f64 - self.overshoot_frames;
         (whole as f64 + frac.ceil()).max(0.0) as u64
     }
 
-    /// For a snapshot. Everything but the division and the rate, which the \[86\]
+    /// For a snapshot. Everything but the division and the rate, which the \[98\]
     pub fn save_state(&self, e: &mut Enc) {
         match self.division {
             Division::Ppq(p) => {
@@ -1416,18 +1522,18 @@ impl TempoClock {
         if matches!(self.division, Division::Smpte { .. }) {
             return; // SMPTE division ignores tempo meta events
         }
-        // [87]
+        // [99]
         self.memo = None;
         match self.timing {
             TempoTiming::Bassmidi => {
                 let n = self.frames_to(tick);
-                // [88]
+                // [100]
                 let past = n as i128 * self.den as i128
                     - tick.saturating_sub(self.base_tick) as i128 * self.num as i128;
                 self.overshoot = (self.overshoot + past as f64 / self.num as f64).max(0.0);
                 self.base_frame += n;
             }
-            // [89]
+            // [101]
             TempoTiming::Exact => {
                 let exact = tick.saturating_sub(self.base_tick) as u128 * self.num as u128 + self.carry as u128;
                 let den = self.den as u128;
@@ -1439,13 +1545,14 @@ impl TempoClock {
         self.set_ratio(us_per_qn.max(1) as u64);
     }
 
-    /// The frame an event at `tick` fires on. Always a whole frame; `f64` so \[90\]
+    /// The frame an event at `tick` fires on. Always a whole frame; `f64` so \[102\]
     #[inline]
     pub fn frame_at(&self, tick: u64) -> f64 {
-        (self.base_frame + self.frames_to(tick)) as f64
+        let due = self.base_frame + self.frames_to(tick);
+        self.player.as_ref().map_or(due, |p| p.deliver(due)) as f64
     }
 
-    /// `frame_at`, which remembers the tick it last answered for. \[91\]
+    /// `frame_at`, which remembers the tick it last answered for. \[103\]
     #[inline]
     pub fn frame_at_cached(&mut self, tick: u64) -> f64 {
         if let Some((t, f)) = self.memo {
@@ -1453,15 +1560,24 @@ impl TempoClock {
                 return f;
             }
         }
-        let f = self.frame_at(tick);
+        let f = match &self.player {
+            None => self.frame_at(tick),
+            Some(p) => {
+                let due = self.base_frame + self.frames_to(tick);
+                if !(self.held.0..=self.held.1).contains(&due) {
+                    self.held = (due, p.deliver(due));
+                }
+                self.held.1 as f64
+            }
+        };
         self.memo = Some((tick, f));
         f
     }
 }
 
-// [92]
+// [104]
 
-/// Minimal SMF writer. Only used by tests and the `gen-test-midi` CLI command, \[93\]
+/// Minimal SMF writer. Only used by tests and the `gen-test-midi` CLI command, \[105\]
 pub struct MidiWriter {
     tracks: Vec<Vec<u8>>,
     ppq: u16,
@@ -1477,7 +1593,7 @@ impl MidiWriter {
         self.raw_track(events.into_iter().map(|(t, m, n)| (t, m[..n].to_vec())).collect());
     }
 
-    /// A track of arbitrary events, each written verbatim after its delta: \[94\]
+    /// A track of arbitrary events, each written verbatim after its delta: \[106\]
     pub fn raw_track(&mut self, events: Vec<(u64, Vec<u8>)>) {
         let mut sorted = events;
         sorted.sort_by_key(|e| e.0);
@@ -1546,7 +1662,7 @@ fn write_varlen(buf: &mut Vec<u8>, mut v: u64) {
 mod tests {
     use super::*;
 
-    /// A tempo change between two samples fires on the later one and carries \[95\]
+    /// A tempo change between two samples fires on the later one and carries \[107\]
     #[test]
     fn a_tempo_change_between_samples_carries_what_it_overshot() {
         let mut c = TempoClock::new(Division::Ppq(1920), 48_000);
@@ -1556,7 +1672,7 @@ mod tests {
         assert_eq!(c.frame_at(3618), 24_717.0);
     }
 
-    /// On a sample boundary nothing carries: the same pattern with an 800-tick \[96\]
+    /// On a sample boundary nothing carries: the same pattern with an 800-tick \[108\]
     #[test]
     fn a_tempo_change_on_a_sample_boundary_carries_nothing() {
         let mut c = TempoClock::new(Division::Ppq(1920), 48_000);
@@ -1567,7 +1683,7 @@ mod tests {
         assert_eq!(c.frame_at(2738), 25_273.0);
     }
 
-    /// The same burst under `--tempo-timing exact`: nothing carries, so tick \[97\]
+    /// The same burst under `--tempo-timing exact`: nothing carries, so tick \[109\]
     #[test]
     fn the_exact_timing_plays_the_tempo_map_as_written() {
         let mut c = TempoClock::with_timing(Division::Ppq(1920), 48_000, TempoTiming::Exact);
@@ -1576,17 +1692,17 @@ mod tests {
         // 24,000 plus the fast segment's 94.5 frames.
         assert_eq!(c.frame_at(3600), 24_095.0);
         assert_eq!(c.frame_at(3618), 25_322.0);
-        // [98]
+        // [110]
         let mut c = TempoClock::with_timing(Division::Ppq(1920), 48_000, TempoTiming::Exact);
         c.set_tempo(1920, 2250);
         c.set_tempo(2720, 2_727_273);
         assert_eq!((c.frame_at(2720), c.frame_at(2738)), (24_045.0, 25_273.0));
     }
 
-    /// A user's file, in small (2026-10-23): a tempo that wobbles every 10 \[99\]
+    /// A user's file, in small (2026-10-23): a tempo that wobbles every 10 \[111\]
     #[test]
     fn a_wobbling_tempo_that_adds_up_lands_where_a_steady_one_does() {
-        // [100]
+        // [112]
         let mut steady = TempoClock::with_timing(Division::Ppq(960), 48_000, TempoTiming::Exact);
         steady.set_tempo(0, 3000);
         for timing in [TempoTiming::Exact, TempoTiming::Bassmidi] {
@@ -1606,7 +1722,7 @@ mod tests {
         }
     }
 
-    /// The exact timing is the exact rational time of each tick, rounded up to a \[101\]
+    /// The exact timing is the exact rational time of each tick, rounded up to a \[113\]
     #[test]
     fn the_exact_timing_is_exact_arithmetic_rounded_up() {
         let mut z = 0x9E37_79B9_7F4A_7C15u64;
@@ -1624,7 +1740,7 @@ mod tests {
             for _ in 0..20_000 {
                 tick += next() % 50;
                 if next() % 4 == 0 {
-                    // [102]
+                    // [114]
                     let new = 2 + (next() % 3_000_000) as u32;
                     sum += (tick - last) as u128 * us * rate as u128;
                     (last, us) = (tick, new as u128);
@@ -1637,7 +1753,7 @@ mod tests {
         }
     }
 
-    /// A checkpoint of an exact clock carries its part frame: one loaded from it \[103\]
+    /// A checkpoint of an exact clock carries its part frame: one loaded from it \[115\]
     #[test]
     fn a_checkpoint_carries_the_exact_timings_part_frame() {
         for timing in [TempoTiming::Exact, TempoTiming::Bassmidi] {
@@ -1649,7 +1765,7 @@ mod tests {
             let mut e = Enc::new();
             c.save_state(&mut e);
             let bytes = e.into_bytes();
-            // [104]
+            // [116]
             let base = 5 + 7 * 8;
             assert_eq!(bytes.len(), if timing == TempoTiming::Exact { base + 8 } else { base });
             let mut back = TempoClock::with_timing(Division::Ppq(960), 48_000, timing);
@@ -1670,11 +1786,18 @@ mod tests {
         assert_eq!(c.frame_at(1), 46.0);
     }
 
-    /// The clock that remembers its last answer gives the bits the one that does \[105\]
+    /// The clock that remembers its last answer gives the bits the one that does \[117\]
     #[test]
     fn the_remembered_frame_is_the_frame_the_clock_gives() {
         let divisions = [Division::Ppq(1920), Division::Ppq(96), Division::Smpte { fps: 25, ticks_per_frame: 40 }];
-        for (division, timing) in divisions.into_iter().flat_map(|d| [(d, TempoTiming::Bassmidi), (d, TempoTiming::Exact)]) {
+        let rts = Some(crate::rts::Settings { hitches: 60.0, ..Default::default() });
+        let timings = [
+            TempoTiming::Bassmidi.into(),
+            TempoTiming::Exact.into(),
+            Timing { tempo: TempoTiming::Bassmidi, rts },
+            Timing { tempo: TempoTiming::Exact, rts },
+        ];
+        for (division, timing) in divisions.into_iter().flat_map(|d| timings.map(|t| (d, t))) {
             let mut cached = TempoClock::with_timing(division, 48_000, timing);
             let mut plain = cached.clone();
             let mut z = 0x2545_F491_4F6C_DD1Du64;
@@ -1692,7 +1815,7 @@ mod tests {
                     4 | 5 => tick += next() % 3,
                     6 => tick += next() % 5000,
                     _ => {
-                        // [106]
+                        // [118]
                         let held = tick;
                         tick += 1 + next() % 3;
                         let us = 1 + (next() % 3_000_000) as u32;
@@ -1712,7 +1835,7 @@ mod tests {
         }
     }
 
-    /// A track chunk of bytes that mostly make events, and a few that do not: \[107\]
+    /// A track chunk of bytes that mostly make events, and a few that do not: \[119\]
     fn random_track(seed: u64, events: usize, tail: &[u8]) -> Vec<u8> {
         let mut z = seed | 1;
         let mut next = move || {
@@ -1722,7 +1845,7 @@ mod tests {
             z
         };
         let data = |x: u64| (x % 128) as u8;
-        // [108]
+        // [120]
         let mut t = vec![0x00, 0x90, 60, 100];
         let mut running = 0x90u8; // zero when a meta event has cleared it
         for _ in 0..events {
@@ -1731,7 +1854,7 @@ mod tests {
                 10 | 11 => t.push(data(next())),
                 12 => t.extend([0x80 | data(next()), data(next())]),
                 13 => t.extend([0x81, 0x80, 0x80, data(next())]),
-                // [109]
+                // [121]
                 _ => t.extend([0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, data(next())]),
             }
             let data_bytes = |status: u8| if matches!(status & 0xF0, 0xC0 | 0xD0) { 1 } else { 2 };
@@ -1762,7 +1885,7 @@ mod tests {
                 }
                 // A SysEx that is nothing, which leaves running status alone.
                 33 => t.extend([0xF0, 0x03, 0x7E, 0x7F, 0xF7]),
-                // [110]
+                // [122]
                 34 => {
                     t.push(running);
                     for _ in 0..data_bytes(running) {
@@ -1777,7 +1900,7 @@ mod tests {
                     }
                 }
             }
-            // [111]
+            // [123]
             if next() % 30_000 == 0 {
                 t.push(next() as u8);
             }
@@ -1787,7 +1910,7 @@ mod tests {
         t
     }
 
-    /// The decoder that takes a channel message straight out of the window and \[112\]
+    /// The decoder that takes a channel message straight out of the window and \[124\]
     #[test]
     fn the_window_fast_path_decodes_what_the_general_path_does() {
         let dir = std::env::temp_dir().join("kestrel_midi_fast_path");
@@ -1832,7 +1955,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Stepping over the notes of other keys a run at a time lands where \[113\]
+    /// Stepping over the notes of other keys a run at a time lands where \[125\]
     #[test]
     fn skipping_other_keys_lands_where_decoding_them_does() {
         fn step(r: &mut TrackReader, fast: bool, end: u64, keep: &[bool; 128], seq: &mut u64) -> Option<(u64, Event)> {
@@ -1897,7 +2020,7 @@ mod tests {
         std::fs::write(path, &file).unwrap();
     }
 
-    /// The window is how often the file is read and nothing else: a track read \[114\]
+    /// The window is how often the file is read and nothing else: a track read \[126\]
     #[test]
     fn a_window_of_any_size_decodes_the_same_track() {
         let dir = std::env::temp_dir().join("kestrel_midi_window_sizes");
@@ -1927,7 +2050,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// A stream's windows add up to its budget at most, a track never gets more \[115\]
+    /// A stream's windows add up to its budget at most, a track never gets more \[127\]
     #[test]
     fn track_windows_share_the_budget() {
         let total = |lens: &[u64], w: usize| lens.iter().map(|&l| l.min(w as u64)).sum::<u64>();
@@ -1964,7 +2087,7 @@ mod tests {
         }
     }
 
-    /// A saved position is in bytes of the chunk, not in windows, so a stream \[116\]
+    /// A saved position is in bytes of the chunk, not in windows, so a stream \[128\]
     #[test]
     fn a_stream_goes_on_from_a_state_saved_with_other_windows() {
         let dir = std::env::temp_dir().join("kestrel_midi_window_state");
@@ -2005,7 +2128,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Trailing padding must not be walked eight bytes at a time. \[117\]
+    /// Trailing padding must not be walked eight bytes at a time. \[129\]
     #[test]
     fn trailing_padding_does_not_stall_the_chunk_walk() {
         let dir = std::env::temp_dir().join("kestrel_midi_padding");
@@ -2041,7 +2164,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// A file that moves its drums with SysEx must not be read as melodic. \[118\]
+    /// A file that moves its drums with SysEx must not be read as melodic. \[130\]
     #[test]
     fn gs_rhythm_part_sysex_maps_blocks_to_the_right_channels() {
         // (block, data) -> (channel index, map)
@@ -2069,7 +2192,7 @@ mod tests {
             Event::ResetParts
         );
         assert_eq!(sysex_event(&[0x7E, 0x7F, 0x09, 0x01, 0xF7]), Event::ResetParts);
-        // [119]
+        // [131]
         assert_eq!(
             sysex_event(&[0x41, 0x10, 0x42, 0x12, 0x40, 0x11, 0x02, 0x40, 0x00, 0xF7]),
             Event::Other
@@ -2079,14 +2202,14 @@ mod tests {
         assert_eq!(sysex_event(&[]), Event::Other);
     }
 
-    /// The head-and-skip read has to leave the cursor exactly at the end of the \[120\]
+    /// The head-and-skip read has to leave the cursor exactly at the end of the \[132\]
     #[test]
     fn a_sysex_longer_than_the_peek_buffer_does_not_desync_the_track() {
         let dir = std::env::temp_dir().join("kestrel_midi_sysex");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("sysex.mid");
 
-        // [121]
+        // [133]
         let mut track: Vec<u8> = Vec::new();
         let mut ev = |delta: u8, bytes: &[u8]| {
             track.push(delta);
@@ -2128,7 +2251,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// The FF 21 port meta event, read the way BASSMIDI was measured \[122\]
+    /// The FF 21 port meta event, read the way BASSMIDI was measured \[134\]
     #[test]
     fn a_port_event_moves_its_own_track_from_that_point_on() {
         let dir = std::env::temp_dir().join("kestrel_midi_ports");
@@ -2139,7 +2262,7 @@ mod tests {
         let drums = vec![0xF0, 0x0A, 0x41, 0x10, 0x42, 0x12, 0x40, 0x11, 0x15, 0x01, 0x19, 0xF7];
 
         let mut w = MidiWriter::new(480);
-        // [123]
+        // [135]
         w.raw_track(vec![
             (0, MidiWriter::port_event(1)),
             (0, cc(2, 1)),
@@ -2183,10 +2306,10 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// A scale/octave tuning message is read as one event for each pitch class \[124\]
+    /// A scale/octave tuning message is read as one event for each pitch class \[136\]
     fn tuning_file(dir: &Path) -> PathBuf {
         let path = dir.join("tuning.mid");
-        // [125]
+        // [137]
         let mut msg = vec![0xF0, 31 + 1, 0x7F, 0x7F, 0x08, 0x09, 0x02, 0x00, 0x01];
         for pc in 0..12i32 {
             let cents = if pc == 0 { 20.0 } else { -(pc as f64) };
@@ -2225,14 +2348,14 @@ mod tests {
                 want.push((5, Event::Tune { ch: c, pc, units: units(cents) }));
             }
         }
-        // [126]
+        // [138]
         want.push((5, Event::Cc { ch: 0, num: 7, val: 99 }));
         want.push((10, Event::NoteOn { ch: 32, key: 60, vel: 100 }));
         assert_eq!(got, want);
         let _ = std::fs::remove_file(&path);
     }
 
-    /// A stop can fall anywhere in that run -- the next block's first event is \[127\]
+    /// A stop can fall anywhere in that run -- the next block's first event is \[139\]
     #[test]
     fn a_run_of_tuning_events_goes_on_from_any_place_in_it() {
         let dir = std::env::temp_dir().join("kestrel_midi_tuning_save");
@@ -2266,7 +2389,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// A single-note change with more keys than the 32-byte head holds, a bulk dump of \[128\]
+    /// A single-note change with more keys than the 32-byte head holds, a bulk dump of \[140\]
     fn key_tuning_file(dir: &Path) -> PathBuf {
         let path = dir.join("key_tuning.mid");
         let triple = |semis: f64| {
@@ -2376,7 +2499,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Without being asked a note key is its low seven bits, as BASSMIDI reads \[129\]
+    /// Without being asked a note key is its low seven bits, as BASSMIDI reads \[141\]
     #[test]
     fn a_key_over_127_is_masked_unless_the_stream_is_asked_for_it_whole() {
         let dir = std::env::temp_dir().join("kestrel_midi_wide");
@@ -2425,11 +2548,25 @@ mod tests {
         );
         assert!(uses_extended_keys(&wide).unwrap());
         assert!(!uses_extended_keys(&plain).unwrap());
+        // [142]
+        assert!(!written_for_31edo(&wide).unwrap());
+        let tuned = dir.join("tuned.mid");
+        let mut w = MidiWriter::new(480);
+        let mut msg = vec![0xF0, crate::edo31::TUNING[0].len() as u8 + 1];
+        msg.extend_from_slice(&crate::edo31::TUNING[0]);
+        msg.push(0xF7);
+        w.raw_track(vec![(0, msg)]);
+        w.raw_track(vec![(0, vec![0x90, 200, 100]), (10, vec![0x80, 200, 0])]);
+        w.save(&tuned).unwrap();
+        let scan = scan_extended_keys(&tuned).unwrap();
+        assert!(scan.over_127 && scan.scale_tuning && scan.template(), "{scan:?}");
+        assert_eq!(scan_extended_keys(&plain).unwrap(), ExtendedKeys::default());
         let _ = std::fs::remove_file(&wide);
         let _ = std::fs::remove_file(&plain);
+        let _ = std::fs::remove_file(&tuned);
     }
 
-    /// A file cut short mid-track still opens, and the header reader says so. \[130\]
+    /// A file cut short mid-track still opens, and the header reader says so. \[143\]
     #[test]
     fn a_truncated_track_is_counted_and_the_stream_still_opens() {
         let dir = std::env::temp_dir().join("kestrel_midi_truncated");
@@ -2457,7 +2594,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Progress climbs monotonically and lands on exactly the total when the \[131\]
+    /// Progress climbs monotonically and lands on exactly the total when the \[144\]
     #[test]
     fn bytes_read_reaches_the_total_exactly_when_the_stream_ends() {
         let dir = std::env::temp_dir().join("kestrel_midi_progress");
@@ -2497,7 +2634,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// Tracks enough to share several ways and of every size, all starting at \[132\]
+    /// Tracks enough to share several ways and of every size, all starting at \[145\]
     fn many_tracks_file(dir: &Path) -> PathBuf {
         let path = dir.join("many.mid");
         let mut chunks: Vec<Vec<u8>> = Vec::new();
@@ -2546,7 +2683,7 @@ mod tests {
         }
     }
 
-    /// The merge on worker threads hands out every event the one-thread merge \[133\]
+    /// The merge on worker threads hands out every event the one-thread merge \[146\]
     #[test]
     fn the_merge_on_worker_threads_hands_out_the_one_thread_order() {
         let dir = std::env::temp_dir().join("kestrel_midi_par_order");
@@ -2585,7 +2722,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// A stream on worker threads saves, at any event, the bytes the stream on \[134\]
+    /// A stream on worker threads saves, at any event, the bytes the stream on \[147\]
     #[test]
     fn a_stream_on_worker_threads_saves_and_loads_what_one_thread_does() {
         let dir = std::env::temp_dir().join("kestrel_midi_par_state");
@@ -2640,7 +2777,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// A selection -- some tracks, with the whole file's tempo map played \[135\]
+    /// A selection -- some tracks, with the whole file's tempo map played \[148\]
     #[test]
     fn a_selection_on_worker_threads_is_the_selection_on_one() {
         let dir = std::env::temp_dir().join("kestrel_midi_par_selection");
@@ -2652,6 +2789,7 @@ mod tests {
             tempo: (0..400u64).map(|i| (i * 37, 400_000 + i as u32)).collect::<Vec<_>>().into(),
             header,
             end_tick: 1 << 40,
+            shared: None,
         };
         let want = all(&mut MidiStream::open_tracks(&path, &sel).unwrap());
         assert!(want.iter().filter(|e| matches!(e.1, Event::Tempo(_))).count() == 400);

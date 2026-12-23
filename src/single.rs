@@ -136,7 +136,7 @@ impl Saver {
         driver: &Driver,
         backend: &mut dyn Backend,
         audio: Audio,
-        peak_voices: u64,
+        (peak_voices, peak_effective_voices): (u64, u64),
     ) -> Result<u64> {
         let header = Header {
             format: resume::FORMAT,
@@ -154,7 +154,7 @@ impl Saver {
             finished: Vec::new(),
             in_flight: Vec::new(),
             mix_len: 0,
-            single: Some(Single { blocks: driver.stats.blocks, peak_voices, audio }),
+            single: Some(Single { blocks: driver.stats.blocks, peak_voices, peak_effective_voices, audio }),
         };
         let mut w = resume::Writer::create(&self.path, &header)?;
         let written = (|| -> Result<()> {
@@ -184,11 +184,11 @@ impl Saver {
         driver: &Driver,
         backend: &mut dyn Backend,
         audio: Audio,
-        peak_voices: u64,
+        peaks: (u64, u64),
         stopping: bool,
     ) -> bool {
         let t0 = Instant::now();
-        match self.save(driver, backend, audio, peak_voices) {
+        match self.save(driver, backend, audio, peaks) {
             Ok(bytes) if stopping => {
                 log::warn!(
                     target: TARGET,

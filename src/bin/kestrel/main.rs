@@ -187,7 +187,7 @@ enum Cmd {
     /// of its own, so a graphics driver that crashes while listing costs only
     /// its backend, which is then named with how its listing ended.
     GpuInfo {
-        /// Only this backend: vulkan, dx12, metal or gl.
+        /// Only this backend: vulkan, dx12 or metal.
         #[arg(long = "gpu-backend", value_name = "NAME")]
         gpu_backend: Option<String>,
     },
@@ -232,7 +232,7 @@ enum Cmd {
         #[arg(long)]
         system: bool,
         /// Only this backend's adapters, and the self-test only on them: vulkan,
-        /// dx12, metal or gl.
+        /// dx12 or metal.
         #[arg(long = "gpu-backend", value_name = "NAME")]
         gpu_backend: Option<String>,
     },
@@ -453,6 +453,10 @@ struct RenderArgs {
     /// notes, which render silent without it. Costs about 12% of the render.
     #[arg(long = "note-grid")]
     note_grid: bool,
+    /// Ignore the soundfont's own low-pass filter: its cutoff, resonance,
+    /// velocity tracking and filter envelope.
+    #[arg(long = "no-filter")]
+    no_filter: bool,
     /// How tempo changes are timed: bassmidi (the default) as BASSMIDI's own
     /// MIDI player does, where a change takes effect on the next whole sample
     /// and the ticks it ran past carry over; or exact, the tempo map as written,
@@ -463,13 +467,37 @@ struct RenderArgs {
     #[arg(long = "tempo-timing", value_name = "bassmidi|exact", default_value = "bassmidi",
         value_parser = ["bassmidi", "exact"])]
     tempo_timing: String,
+    /// Simulate realtime playback: every event arrives when a player that looks
+    /// at the MIDI once a video frame would have sent it, at the end of the frame
+    /// it falls in. Two renders are the same bytes. Turns --note-grid on, and
+    /// a note that starts and ends within one frame is let go at once, as
+    /// BASSMIDI plays one. Any other --rts- flag turns it on too. Not for merlin.
+    #[arg(long = "rts")]
+    rts: bool,
+    /// Realtime simulation: the player's frame rate, 1 to 1000; 60 when not given.
+    #[arg(long = "rts-hz", value_name = "HZ")]
+    rts_hz: Option<f64>,
+    /// Realtime simulation: the total a frame's length may vary by, as a
+    /// percentage of it, 0 to 200; 50 when not given, which is from 25% short to
+    /// 25% long. 0 is a perfectly steady player.
+    #[arg(long = "rts-tol", value_name = "PERCENT")]
+    rts_tol: Option<f64>,
+    /// Realtime simulation: hitches a minute, on average, 0 to 120. The player
+    /// stalls for 50 to 250 ms and what it held up arrives in one burst. None
+    /// when not given.
+    #[arg(long = "rts-hitch", value_name = "PER_MINUTE")]
+    rts_hitch: Option<f64>,
+    /// Realtime simulation: another number is another performance, with other
+    /// frame lengths; the same number is the same bytes. 0 when not given.
+    #[arg(long = "rts-seed", value_name = "N")]
+    rts_seed: Option<u64>,
     /// Play the file as the 31-EDO template writes it: note keys 0 to 255,
     /// one step of the 31-step octave each, sounded on three channels that the
-    /// file's own tuning messages set a few tens of cents apart. A file written
-    /// for it has a note key over 127, and is played this way without this flag
-    /// (`kestrel info` says whether a file is one). The flag is for a template
-    /// file whose first note key over 127 comes later in each track than the start
-    /// that is looked at, or that has none.
+    /// file's own tuning messages set a few tens of cents apart. A file with a
+    /// note key over 127 and a scale/octave tuning message is played this way
+    /// without this flag (`kestrel info` says whether a file is one). The flag is
+    /// for a template file whose keys or tuning messages come later in each track
+    /// than the start that is looked at, or that has no tuning messages.
     #[arg(long = "31edo")]
     edo31: bool,
     /// Render only this track, numbered from 1 as `kestrel tracks` lists them:
@@ -490,10 +518,12 @@ struct RenderArgs {
     /// With --track or --tracks: whether the file's setup tracks --
     /// controllers, programs and bends, no notes -- reach each track as they
     /// would in a render of the whole file (apply), or are left out (ignore).
+    /// With channel, each track also hears what every other track sends to the
+    /// channels it plays on: another track's fade, duck or CC120 reaches it.
     #[arg(
         long = "setup-tracks",
         default_value = "apply",
-        value_parser = ["apply", "ignore"],
+        value_parser = ["apply", "ignore", "channel"],
         requires = "per_track"
     )]
     setup_tracks: String,
@@ -557,11 +587,6 @@ struct RenderArgs {
         allow_negative_numbers = true
     )]
     volume: f32,
-    /// High-pass the mix at 15 Hz ahead of the limiter. A very high voice count
-    /// builds up a DC offset and a slow sub-audio swell that nobody hears but
-    /// the limiter still spends its headroom on; this takes them out.
-    #[arg(long = "dc-blocker")]
-    dc_blocker: bool,
     /// Render duplicate notes -- the same channel, key, velocity, tick and
     /// release, as layered tracks write them -- as one voice at their summed
     /// gain: on (the default) or off. The same sound to within float rounding;
@@ -597,7 +622,7 @@ struct RenderArgs {
     /// Stop after this many seconds of output.
     #[arg(long)]
     seconds: Option<f64>,
-    /// Force a wgpu backend: vulkan, dx12, metal, gl.
+    /// Force a wgpu backend: vulkan, dx12, metal.
     #[arg(long = "gpu-backend", value_parser = parse_gpu_backend)]
     gpu_backend: Option<String>,
     /// Substring match against the adapter name.
@@ -690,7 +715,11 @@ struct DevArgs {
     /// Brickwall lookahead in ms. Also the render latency.
     #[arg(long = "lookahead-ms", default_value_t = 2.0)]
     lookahead_ms: f64,
-    /// The --dc-blocker corner in Hz, a second-order Butterworth high-pass.
+    /// Leave the mix's DC offset and sub-audio swell in: no high-pass ahead of
+    /// the limiter, as before 1.5.0.
+    #[arg(long = "no-dc-blocker")]
+    no_dc_blocker: bool,
+    /// The DC blocker's corner in Hz, a second-order Butterworth high-pass.
     #[arg(long = "dc-blocker-hz", default_value_t = 15.0)]
     dc_blocker_hz: f64,
     /// Brickwall release in ms.
@@ -710,9 +739,6 @@ struct DevArgs {
     /// inter-sample overshoot through.
     #[arg(long = "no-true-peak")]
     no_true_peak: bool,
-    /// Turn the per-voice low-pass filter off.
-    #[arg(long = "no-filter")]
-    no_filter: bool,
     /// Step channel volume and expression at gate-tile boundaries instead of
     /// ramping across them. Restores pre-0.2.5 behaviour exactly, including
     /// the click an abrupt CC7/CC11 move puts in every sounding voice.
@@ -865,6 +891,38 @@ struct DevArgs {
     /// note-on, for comparing.
     #[arg(long = "merlin-no-warp", hide = true)]
     merlin_no_warp: bool,
+    /// Merlin's notes under a moving channel volume, expression or pan follow
+    /// it, the pass multiplied by the channel's gain. On by default; this is
+    /// the way back to a gain fixed at the note-on and the note-off, for
+    /// comparing.
+    #[arg(long = "merlin-no-gain-curves", hide = true)]
+    merlin_no_gain_curves: bool,
+    /// Merlin's notes under the channel LFOs (CC1, CC76, CC77, CC92) follow
+    /// them. On by default; this ignores them, for comparing.
+    #[arg(long = "merlin-no-lfo", hide = true)]
+    merlin_no_lfo: bool,
+    /// Merlin's notes under a moving CC74 or CC71 follow it with their filter.
+    /// On by default; this keeps the filter a note was struck with, for
+    /// comparing.
+    #[arg(long = "merlin-no-filter-follow", hide = true)]
+    merlin_no_filter_follow: bool,
+    /// Merlin's notes glide (portamento: CC5, CC65, CC84) as the per-voice
+    /// backends' do. On by default; this plays them at their own pitch and
+    /// flags them, for comparing.
+    #[arg(long = "merlin-no-portamento", hide = true)]
+    merlin_no_portamento: bool,
+    /// Merlin's release tails follow CC72 (the note-off's value, and changes
+    /// during the tail). On by default; this keeps the note-on's, for comparing.
+    #[arg(long = "merlin-no-release-follow", hide = true)]
+    merlin_no_release_follow: bool,
+    /// Merlin's attacks and decays follow CC73 and CC75 under a sounding note.
+    /// On by default; this keeps the note-on's, for comparing.
+    #[arg(long = "merlin-no-envelope-follow", hide = true)]
+    merlin_no_envelope_follow: bool,
+    /// Merlin releases a note let go mid-attack or mid-decay exactly. On by
+    /// default; this keeps the approximation, for comparing.
+    #[arg(long = "merlin-no-early-release", hide = true)]
+    merlin_no_early_release: bool,
     /// Merlin: note-ons of one key past which it is streamed.
     #[arg(long = "merlin-km-stream-notes")]
     merlin_km_stream_notes: Option<u32>,
@@ -895,12 +953,32 @@ struct DevArgs {
     /// match byte for byte.
     #[arg(long = "pool-part-mib", default_value_t = 0)]
     pool_part_mib: u64,
-    /// With coalescing on: how many note-ons the look-ahead reads past a note it
-    /// is still waiting to see released before it renders that one unmerged.
-    /// 16 bytes a note-on at most.
-    #[arg(long = "coalesce-window", value_name = "NOTES", default_value_t = 1 << 22,
-        value_parser = clap::value_parser!(u32).range(1..))]
-    coalesce_window: u32,
+    /// With coalescing on: the memory the look-ahead may hold, in MiB, before it
+    /// renders the oldest note it is still waiting to see released unmerged.
+    /// 8 bytes a note-on read ahead, 12 more a run of them waiting for release.
+    #[arg(long = "coalesce-budget-mib", value_name = "MIB",
+        default_value_t = kestrel::config::COALESCE_BUDGET_DEFAULT >> 20,
+        value_parser = clap::value_parser!(u64).range(1..=kestrel::config::COALESCE_BUDGET_MAX >> 20))]
+    coalesce_budget_mib: u64,
+    /// With coalescing on: also merge note-ons that differ only in when they end.
+    #[arg(long = "coalesce-lengths", value_name = "on|off", default_value = "on",
+        value_parser = parse_on_off, action = clap::ArgAction::Set)]
+    coalesce_lengths: bool,
+    /// With coalescing on: also merge note-ons that differ only in velocity, where
+    /// the soundfont's filter does not follow it.
+    #[arg(long = "coalesce-velocities", value_name = "on|off", default_value = "off",
+        value_parser = parse_on_off, action = clap::ArgAction::Set)]
+    coalesce_velocities: bool,
+    /// With coalescing on: also merge the same note on different channels, where
+    /// their controllers agree until it has died away.
+    #[arg(long = "coalesce-channels", value_name = "on|off", default_value = "off",
+        value_parser = parse_on_off, action = clap::ArgAction::Set)]
+    coalesce_channels: bool,
+    /// With coalescing on: make a voice that stands for many note-ons harder to
+    /// steal than one that stands for one.
+    #[arg(long = "steal-weight", value_name = "on|off", default_value = "off",
+        value_parser = parse_on_off, action = clap::ArgAction::Set)]
+    steal_weight: bool,
     /// Threads beside the drain's own that read the MIDI for it. 0 reads it all
     /// on the drain's thread, as before 2026-10-16. The same bytes on any number.
     #[arg(long = "drain-threads", value_name = "N", default_value_t = kestrel::Config::default().drain_threads)]
@@ -967,8 +1045,10 @@ fn parse_volume(s: &str) -> std::result::Result<f32, String> {
 fn parse_gpu_backend(s: &str) -> std::result::Result<String, String> {
     if gpu::backend_known(s) {
         Ok(s.to_string())
+    } else if matches!(s.to_ascii_lowercase().as_str(), "gl" | "opengl") {
+        Err("OpenGL is no longer supported; use vulkan, dx12 or metal, or --backend cpu".into())
     } else {
-        Err(format!("{s:?} is not a GPU backend; use vulkan, dx12, metal or gl"))
+        Err(format!("{s:?} is not a GPU backend; use vulkan, dx12 or metal"))
     }
 }
 
@@ -982,8 +1062,25 @@ impl RenderArgs {
         return DevArgs::defaults();
     }
 
+    /// The player to simulate, when any of the `--rts` flags asks for one.
+    fn rts_settings(&self) -> Option<kestrel::rts::Settings> {
+        let d = kestrel::rts::Settings::default();
+        let asked = self.rts
+            || self.rts_hz.is_some()
+            || self.rts_tol.is_some()
+            || self.rts_hitch.is_some()
+            || self.rts_seed.is_some();
+        asked.then(|| kestrel::rts::Settings {
+            hz: self.rts_hz.unwrap_or(d.hz),
+            tolerance: self.rts_tol.unwrap_or(d.tolerance),
+            seed: self.rts_seed.unwrap_or(d.seed),
+            hitches: self.rts_hitch.unwrap_or(d.hitches),
+        })
+    }
+
     fn to_config(&self) -> Result<(Config, BackendKind)> {
         let dev = self.dev_args();
+        let rts = self.rts_settings();
         let mut cfg = Config {
             phase: kestrel::phase::PhaseSettings {
                 mode: if self.phase_mode == "analytic" { kestrel::phase::PhaseMode::Analytic }
@@ -1009,9 +1106,11 @@ impl RenderArgs {
             max_layers: dev.layers,
             max_steal_percent: self.steal_percent,
             min_velocity: self.min_velocity,
-            note_grid: self.note_grid,
+            note_grid: self.note_grid || rts.is_some(),
+            instant_notes: rts.is_some(),
             tempo_timing: kestrel::midi::TempoTiming::parse(&self.tempo_timing)
                 .with_context(|| format!("unknown tempo timing {:?}", self.tempo_timing))?,
+            rts,
             edo31: self.edo31,
             // No flag lays a tuning over every key: `--edo`, `--scala`, `--kbm` and
             // `--tuning-ref` were retired before 1.3.0 shipped, since the only files
@@ -1021,7 +1120,7 @@ impl RenderArgs {
             // and bulk tuning messages, and so does Kestrel.
             mts_notes: false,
             master_volume: self.volume / 100.0,
-            dc_blocker: self.dc_blocker,
+            dc_blocker: !dev.no_dc_blocker,
             dc_blocker_hz: dev.dc_blocker_hz,
             limiter: !dev.no_limiter,
             // `None` here means "not chosen yet". `render` fills it in from
@@ -1032,7 +1131,7 @@ impl RenderArgs {
             limiter_sustain_ms: dev.limiter_sustain_ms,
             limiter_hold_ms: dev.limiter_hold_ms,
             limiter_true_peak: !dev.no_true_peak,
-            filter_enabled: !dev.no_filter,
+            font_filter: !self.no_filter,
             gain_ramp: !dev.no_gain_ramp,
             filter_ramp: !dev.no_filter_ramp,
             lfo_enabled: !dev.no_lfo,
@@ -1040,7 +1139,11 @@ impl RenderArgs {
             sort_voices: !dev.no_sort,
             skip_silence: !dev.no_skip_silence,
             coalesce: self.coalesce,
-            coalesce_window: dev.coalesce_window,
+            coalesce_lengths: dev.coalesce_lengths,
+            coalesce_velocities: dev.coalesce_velocities,
+            coalesce_channels: dev.coalesce_channels,
+            steal_weight: dev.steal_weight,
+            coalesce_budget: dev.coalesce_budget_mib << 20,
             drain_threads: dev.drain_threads,
             drain_tracks_per_worker: dev.drain_tracks_per_worker,
             resample_pool: !self.no_resample_pool,
@@ -1119,6 +1222,21 @@ impl RenderArgs {
             cfg.merlin_filter_cents = 400.0;
             // A note under a moving bend follows it (the user, 2026-11-02).
             cfg.merlin_km_warp = !dev.merlin_no_warp;
+            // A note under a moving channel gain follows it (the user,
+            // 2026-11-05, after a large file's CC7 ducking was lost).
+            cfg.merlin_km_gain = !dev.merlin_no_gain_curves;
+            // And the channel LFOs, through those two (the user, 2026-11-06).
+            cfg.merlin_km_lfo = !dev.merlin_no_lfo;
+            // And CC74/CC71 under a sounding note (the user, 2026-11-06).
+            cfg.merlin_km_filter = !dev.merlin_no_filter_follow;
+            // And portamento (the user, 2026-11-07).
+            cfg.merlin_km_porta = !dev.merlin_no_portamento;
+            // And CC72 under a sounding note (the user, 2026-11-07).
+            cfg.merlin_km_release = !dev.merlin_no_release_follow;
+            // And CC73/CC75 (the user, 2026-11-07).
+            cfg.merlin_km_envelope = !dev.merlin_no_envelope_follow;
+            // And notes let go before their envelope settles (2026-11-07).
+            cfg.merlin_km_early_release = !dev.merlin_no_early_release;
         }
         if let Some(c) = dev.merlin_filter_cents {
             cfg.merlin_filter_cents = c;
@@ -1772,10 +1890,16 @@ fn info(
         let mut s = kestrel::midi::MidiStream::open(&path)?;
         println!("format {} division {:?}", s.format, s.division);
         println!("{} tracks", s.track_count);
-        if kestrel::midi::uses_extended_keys(&path).unwrap_or(false) {
+        let wide = kestrel::midi::scan_extended_keys(&path).unwrap_or_default();
+        if wide.template() {
             println!(
-                "note keys over 127: written for the 31-EDO template; \
+                "note keys over 127 and scale/octave tuning: written for the 31-EDO template; \
                  a render plays it as one without being told"
+            );
+        } else if wide.over_127 {
+            println!(
+                "note keys over 127 but no scale/octave tuning: not taken for the 31-EDO template; \
+                 a render cuts its keys to seven bits, as BASSMIDI does (--31edo plays it as the template)"
             );
         }
         let mut counts = [0u64; 11];
@@ -2181,9 +2305,21 @@ mod tests {
             panic!("--gpu-backend 5 parsed");
         };
         let e = e.to_string();
-        assert!(e.contains("vulkan, dx12, metal or gl"), "{e}");
+        assert!(e.contains("vulkan, dx12 or metal"), "{e}");
+        let Err(e) = render_args(&["--gpu-backend", "gl"]) else {
+            panic!("--gpu-backend gl parsed");
+        };
+        assert!(e.to_string().contains("OpenGL is no longer supported"), "{e}");
         assert!(render_args(&["--gpu-backend", "DX12"]).is_ok());
         assert!(render_args(&["--gpu-backend=vulkan"]).is_ok());
+    }
+
+    /// `--no-filter` is an option of every build since 1.5.0, a dev one until
+    /// then, and stops the soundfont's filter only.
+    #[test]
+    fn no_filter_is_an_option_of_every_build() {
+        let (off, _) = render_args(&["--no-filter"]).unwrap().to_config().unwrap();
+        assert!(!off.font_filter && off.filter_enabled);
     }
 
     /// A release build renders with what a dev build's command line defaults
@@ -2204,9 +2340,9 @@ mod tests {
         assert_eq!(typed.limiter_lookahead_ms, d.lookahead_ms);
         assert_eq!(typed.dc_blocker_hz, d.dc_blocker_hz);
         assert_eq!(typed.dc_blocker_hz, kestrel::config::Config::default().dc_blocker_hz);
-        assert!(!typed.dc_blocker, "the DC blocker is opt-in");
+        assert!(typed.dc_blocker && !kestrel::config::Config::default().dc_blocker, "on for a render, off for the library");
         assert!(typed.lfo_enabled && typed.mod_env_enabled && typed.sort_voices);
-        assert!(typed.filter_enabled && typed.gain_ramp && typed.filter_ramp);
+        assert!(typed.filter_enabled && typed.font_filter && typed.gain_ramp && typed.filter_ramp);
         assert!(typed.limiter && typed.limiter_true_peak && !typed.unchecked_shaders);
         assert_eq!(format!("{:?}", typed.steal_rule), "Quietest");
         assert_eq!(format!("{:?}", typed.admit_rule), "Loudest");
@@ -2299,9 +2435,16 @@ mod tests {
         assert!(m.merlin_key_major && m.merlin_key_major_gpu && m.merlin_key_parse);
         assert_eq!(m.merlin_filter_cents, 400.0);
         assert!(m.merlin_km_warp, "a bend is followed by default");
+        assert!(m.merlin_km_gain, "a channel gain is followed by default");
+        assert!(m.merlin_km_lfo, "the channel LFOs are followed by default");
+        assert!(m.merlin_km_filter, "CC74 under a sounding note is followed by default");
+        assert!(m.merlin_km_porta, "portamento is followed by default");
+        assert!(m.merlin_km_release, "CC72 under a sounding note is followed by default");
+        assert!(m.merlin_km_envelope, "CC73 and CC75 under a sounding note are followed by default");
+        assert!(m.merlin_km_early_release, "a note let go mid-attack is released exactly by default");
         for other in ["gpu", "cpu"] {
             let o = cfg(&["--backend", other]);
-            assert!(!o.merlin_key_major && !o.merlin_key_major_gpu && !o.merlin_key_parse && !o.merlin_km_warp, "{other}");
+            assert!(!o.merlin_key_major && !o.merlin_key_major_gpu && !o.merlin_key_parse && !o.merlin_km_warp && !o.merlin_km_gain, "{other}");
             assert_eq!(o.merlin_filter_cents, 0.0, "{other}");
         }
         #[cfg(feature = "dev")]
@@ -2310,6 +2453,13 @@ mod tests {
             assert!(!t.merlin_key_major && !t.merlin_key_major_gpu && !t.merlin_key_parse && !t.merlin_km_warp);
             assert_eq!(t.merlin_filter_cents, 0.0);
             assert!(!cfg(&["--backend", "merlin", "--merlin-no-warp"]).merlin_km_warp);
+            assert!(!cfg(&["--backend", "merlin", "--merlin-no-gain-curves"]).merlin_km_gain);
+            assert!(!cfg(&["--backend", "merlin", "--merlin-no-lfo"]).merlin_km_lfo);
+            assert!(!cfg(&["--backend", "merlin", "--merlin-no-filter-follow"]).merlin_km_filter);
+            assert!(!cfg(&["--backend", "merlin", "--merlin-no-portamento"]).merlin_km_porta);
+            assert!(!cfg(&["--backend", "merlin", "--merlin-no-release-follow"]).merlin_km_release);
+            assert!(!cfg(&["--backend", "merlin", "--merlin-no-envelope-follow"]).merlin_km_envelope);
+            assert!(!cfg(&["--backend", "merlin", "--merlin-no-early-release"]).merlin_km_early_release);
             assert_eq!(cfg(&["--backend", "merlin", "--merlin-filter-cents", "0"]).merlin_filter_cents, 0.0);
         }
         // The three flags that used to ask for it are gone.
@@ -2377,6 +2527,18 @@ mod tests {
     #[test]
     fn a_negative_ceiling_parses_with_a_space() {
         assert_eq!(render_args(&["--ceiling-db", "-1"]).unwrap().ceiling_db, Some(-1.0));
+    }
+
+    /// `--dc-blocker` went when the filter became part of every render (2026-12-23), so
+    /// a dev build's `--no-dc-blocker` is the only flag about it that turns anything.
+    #[test]
+    fn the_dc_blocker_is_on_with_no_flag_for_it() {
+        assert!(render_args(&["--dc-blocker"]).is_err());
+        assert!(render_args(&["--limiter", "off"]).unwrap().to_config().unwrap().0.dc_blocker);
+        #[cfg(feature = "dev")]
+        assert!(!render_args(&["--no-dc-blocker"]).unwrap().to_config().unwrap().0.dc_blocker);
+        #[cfg(not(feature = "dev"))]
+        assert!(render_args(&["--no-dc-blocker"]).is_err());
     }
 
     /// `--edo`, `--scala`, `--kbm` and `--tuning-ref` were retired before 1.3.0 shipped

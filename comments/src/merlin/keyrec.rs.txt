@@ -36,34 +36,84 @@
 //! on the file's history, and merlin's on the note. They agree wherever each
 //! quantised set only ever had one raw set behind it.
 //!
-//! **Not yet, and flagged when a file needs it** ([`unsupported`]):
-//! portamento, the modulation LFOs, MIDI tuning, analytic phase, and banks
-//! with random regions (whose draw the driver seeds from a note id counted
-//! over every key).
+//! **The channel LFOs** (CC1 and CC33, CC76, CC77, CC92), with
+//! `Config::merlin_km_lfo`: [`Channels::lfo`] reads them as
+//! `Driver::apply_modulation` does, and `keyparse::Lfo` walks them a gate tile
+//! at a time into the bend clock (vibrato) and the gain curve (tremolo).
+//!
+//! **Portamento**, with `Config::merlin_km_porta`: a gliding note's source is
+//! the previous note-on on its channel across every key, which
+//! `keyparse::Glides` finds in a scan of the whole stream; the note's layers
+//! take the driver's glide words counted from their own first frame, and the
+//! glide is in the note's waveform.
+//!
+//! **Not yet, and flagged when a file needs it** ([`unsupported`]): MIDI
+//! tuning, analytic phase, banks with random regions (whose draw the driver
+//! seeds from a note id counted over every key), the channel LFOs when
+//! `merlin_km_lfo` is off, and portamento when `merlin_km_porta` is off.
+//!
+//! **CC74 and CC71 under a sounding note**, with `Config::merlin_km_filter`:
+//! [`Channels::filter_offset`] is what they add to every filter on the
+//! channel, and a moved note's [`Layer::rest_filter`] is what they add to.
+//! A note a moving bend also moves follows them in its pass's `tau`
+//! (`KmGpu::warp_filter_rows`). **Not followed and not flagged:** CC72, CC73
+//! and CC75 under a sounding note (the envelope, which is in the waveform).
 
-[2] src/merlin/keyrec.rs:65
+[2] src/merlin/keyrec.rs:83
 /// `Driver`'s RPN selection when an NRPN is selected or the selection is
 /// cleared.
 
-[3] src/merlin/keyrec.rs:90
+[3] src/merlin/keyrec.rs:108
     /// The pitch as `Driver::refresh_bend` publishes it: `fixed::bend_factor`
     /// of the semitones summed.
 
-[4] src/merlin/keyrec.rs:314
+[4] src/merlin/keyrec.rs:119
+    /// Whether the channel LFOs are followed (`Config::merlin_km_lfo`, with the
+    /// bend clock for vibrato and the gain curves for tremolo), so a note under
+    /// them is not flagged.
+
+[5] src/merlin/keyrec.rs:123
+    /// Whether glides are followed (`Config::merlin_km_porta`), so a note
+    /// under CC65 or a CC84 is not flagged.
+
+[6] src/merlin/keyrec.rs:351
     /// The channel as a note struck now takes it, and whatever it asks for
     /// that is not built yet into `flags`.
 
-[5] src/merlin/keyrec.rs:354
+[7] src/merlin/keyrec.rs:366
+    /// What CC74 and CC71 add to every filter on the channel, as
+    /// `ParamMod::from_controllers` builds them: `[cutoff cents, resonance
+    /// cB]`. A note's filter is its resting one shifted by this.
+
+[8] src/merlin/keyrec.rs:375
+    /// The channel's LFOs as `Driver::apply_modulation` reads them: vibrato
+    /// depth in cents, tremolo depth as a fraction of the gain, and the rate in
+    /// hertz.
+
+[9] src/merlin/keyrec.rs:411
+    /// Its portamento, `keyparse::glide_pack`'s, 0 for none: not the
+    /// channel's, so the pairing sets it (`keyparse::Glides`).
+
+[10] src/merlin/keyrec.rs:419
 /// One layer of a note, as key-major files it: the command with the
 /// channel's bend in its step and gain folded in, the params it reads as they
 /// stood at the note-on, where it starts and how long it is held, and the
 /// gain its release tail is fired at.
 
-[6] src/merlin/keyrec.rs:372
+[11] src/merlin/keyrec.rs:435
+    /// The layer's filter with no sound controller on it, which CC74 and
+    /// CC71 shift: `[cutoff cents, resonance cB, the modulation envelope's
+    /// reach below the cutoff in cents]` (`bank::make_params`).
+
+[12] src/merlin/keyrec.rs:439
+    /// Its attack and decay as CC73 and CC75 moved them under it
+    /// (`Layers::schedule`), empty when they did not.
+
+[13] src/merlin/keyrec.rs:444
 /// A gain this far under the other side is the rounding of a hard pan: a
 /// constant-power pan's `cos(pi / 2)` in `f32` is about 4e-8, not zero.
 
-[7] src/merlin/keyrec.rs:376
+[14] src/merlin/keyrec.rs:448
 /// The two halves of a stereo sample as one layer, wherever a note has them.
 ///
 /// A stereo file is two hard-panned regions, so a note is two layers that
@@ -73,6 +123,26 @@
 /// they pan to is the same; anything else stays as it is, so a bank this does
 /// not fit still renders.
 
-[8] src/merlin/keyrec.rs:441
+[15] src/merlin/keyrec.rs:514
     /// The params row `base` reads under `sound`, and its modulation envelope
     /// as `MerlinSynth::menv_of` gives it.
+
+[16] src/merlin/keyrec.rs:531
+    /// Layer `l`'s attack and decay as `changes` move them
+    /// (`Config::merlin_km_envelope`): each `(frame from the note-on, CC73,
+    /// CC75)`, the frame where the per-voice backend would reload the voice's
+    /// params, on a whole gate tile. A change counts while the layer's
+    /// envelope, replayed up to it, is still in its attack or decay, and only
+    /// if it moves the attack or decay; the layer's delay is taken off its
+    /// frame. At most four. `sound` is the note-on's CC71-75.
+
+[17] src/merlin/keyrec.rs:583
+            // A glide counted from the layer's own first frame, delay
+            // included, as the driver counts it from the voice's start.
+
+[18] src/merlin/keyrec.rs:595
+            // The release runs at CC72 as it stood at the note-off
+            // (`Config::merlin_km_release`): the per-voice backend reloads a
+            // sounding voice's params, so the rate in force when the release
+            // starts is the note-off's. Only the release moves; the attack
+            // and decay already played are the note-on's.

@@ -1,0 +1,16 @@
+# Comments extracted from src/merlin/telemetry.rs
+#
+# Numbers are positions in the shipped file, counted from the top.
+# They are regenerated for every release and are NOT stable across
+# versions -- these files ship beside the code they belong to, so
+# they always match it. The development tree keeps every comment
+# inline; its history is the place to compare versions.
+
+[1] src/merlin/telemetry.rs:5
+//! Internal contract for parsed, GPU key-major renders. One producer per
+//! milestone, one FalconEye reader. Public MerlinSnapshot stays unchanged.
+//! Times are relative to observer attachment, not song time or log opening.
+
+[2] src/merlin/telemetry.rs:216
+    /// One reader, typically once a second and once after the render returns.
+    /// Formatting and I/O happen after releasing the producer lock.

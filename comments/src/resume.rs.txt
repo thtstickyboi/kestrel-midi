@@ -83,96 +83,96 @@
 /// What a track had come to when its file was finished or its blocks were all
 /// in the mix: the numbers the run's summary adds up.
 
-[9] src/resume.rs:290
+[9] src/resume.rs:291
     /// The WAV being written, itself: its first `bytes` of audio data are the
     /// render so far, and a resume cuts the file back to them and goes on.
 
-[10] src/resume.rs:293
+[10] src/resume.rs:294
     /// The float samples an encoder is being fed, kept in a file of their own,
     /// because an encoded stream cannot be cut and continued: a resume feeds
     /// a new encoder the first `bytes` of them and goes on.
 
-[11] src/resume.rs:304
+[11] src/resume.rs:305
     /// Bytes of audio, counted from the start of the data: after the 44-byte
     /// header of a WAV, from the start of a PCM file.
 
-[12] src/resume.rs:307
+[12] src/resume.rs:308
     /// Hash of the last mebibyte of those bytes, to tell that the file is the
     /// one the checkpoint was made beside and not another of the same name.
 
-[13] src/resume.rs:334
+[13] src/resume.rs:335
     /// The file is there, is as long as the checkpoint says at least, and ends
     /// the way the checkpoint says its audio did.
 
-[14] src/resume.rs:360
+[14] src/resume.rs:361
     /// The most voices that were alive after any block, which only the render
     /// that saw them can say.
 
-[15] src/resume.rs:371
+[15] src/resume.rs:373
     /// The command as it was typed, which a resume parses again through the same
     /// definition, as the guided renderer and the API do.
 
-[16] src/resume.rs:374
+[16] src/resume.rs:376
     /// `cpu`, or `gpu: <adapter>`: DX12 and Vulkan write different bytes for the
     /// same render, and so may two cards.
 
-[17] src/resume.rs:390
+[17] src/resume.rs:392
     /// Set for a render of one file or one track, which saves the render itself
     /// where a per-track render saves tracks.
 
-[18] src/resume.rs:396
+[18] src/resume.rs:398
 /// What a resume is checked against, worked out from the render that is about to
 /// run.
 
-[19] src/resume.rs:410
+[19] src/resume.rs:412
     /// Every way this checkpoint does not fit the render about to run, said in
     /// words, or `Ok` if it fits. All of them at once, so a user changing three
     /// things is told about all three.
 
-[20] src/resume.rs:468
+[20] src/resume.rs:470
 /// What a per-track render is told about checkpoints: where, how often, the
 /// command it was started with, and what to pick up. `None` on the render means
 /// no checkpoints at all, which is what library callers and the tests get.
 
-[21] src/resume.rs:473
+[21] src/resume.rs:475
     /// The `.krsm` to write, and to delete when the render is whole. `None`
     /// puts it beside the output: `<file>.krsm` for a merge, `stems.krsm` in
     /// the stems' folder.
 
-[22] src/resume.rs:477
+[22] src/resume.rs:479
     /// How often a running merge saves its progress; `None` only on a stop
     /// or a failure. (Stems record each finished stem a few seconds after it
     /// is, whatever this says.)
 
-[23] src/resume.rs:485
+[23] src/resume.rs:487
     /// For tests and for trying a resume by hand: stop as if cancelled once this
     /// many blocks have been rendered in all, so a render stops at a known place.
 
-[24] src/resume.rs:519
+[24] src/resume.rs:521
 /// Where a per-track render's checkpoint is by default: `<file>.krsm` beside a
 /// merged file, `stems.krsm` in the folder a render to stems makes, which is
 /// named for the MIDI and goes inside `out`. The one place that says so, for
 /// the renderer that writes it and for every front end that looks for it.
 
-[25] src/resume.rs:534
+[25] src/resume.rs:536
 /// `song.wav` -> `song.partial.wav`: the name a file has while it is being
 /// written, with the extension last so an encoder still picks its container
 /// from it. A file that is cut off therefore never has the name of a finished
 /// one.
 
-[26] src/resume.rs:621
+[26] src/resume.rs:623
 /// A checkpoint that has been read and checked: whole, and a format this build
 /// reads. Whether it fits the render that wants it is `Header::check`.
 
-[27] src/resume.rs:685
+[27] src/resume.rs:687
     /// Where the payload starts in the file, for the front end that tells how
     /// big a checkpoint is.
 
-[28] src/resume.rs:853
+[28] src/resume.rs:855
         // A sample file replaced by one of another size is a different soundfont,
         // though the .sfz is untouched.
 
-[29] src/resume.rs:879
+[29] src/resume.rs:881
         // A change in the middle is not seen, which is the price of reading
         // two mebibytes of a 180 GB file; a change in either end, or in the
         // length, is.

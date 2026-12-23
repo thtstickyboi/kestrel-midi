@@ -20,7 +20,7 @@ pub const LIST_TIMEOUT: Duration = Duration::from_secs(60);
 const DONE: &str = "done";
 
 /// The order backends are listed and their adapters kept in, which is the order \[4\]
-const ORDER: [wgpu::Backend; 4] = [wgpu::Backend::Vulkan, wgpu::Backend::Metal, wgpu::Backend::Dx12, wgpu::Backend::Gl];
+const ORDER: [wgpu::Backend; 3] = [wgpu::Backend::Vulkan, wgpu::Backend::Metal, wgpu::Backend::Dx12];
 
 /// One adapter, as much of it as a listing, `gpu-info` and the machine report \[5\]
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -151,8 +151,7 @@ pub fn list_via(exe: Option<&Path>, backends: wgpu::Backends) -> Listing {
 
 /// The backends this build can open on this platform.
 fn compiled() -> wgpu::Backends {
-    wgpu::Instance::enabled_backend_features()
-        & (wgpu::Backends::VULKAN | wgpu::Backends::METAL | wgpu::Backends::DX12 | wgpu::Backends::GL)
+    wgpu::Instance::enabled_backend_features() & (wgpu::Backends::VULKAN | wgpu::Backends::METAL | wgpu::Backends::DX12)
 }
 
 /// The adapters on `backends`, listed in this process. The instance is made for \[12\]
@@ -344,7 +343,6 @@ pub fn word(b: wgpu::Backend) -> &'static str {
         wgpu::Backend::Vulkan => "vulkan",
         wgpu::Backend::Dx12 => "dx12",
         wgpu::Backend::Metal => "metal",
-        wgpu::Backend::Gl => "gl",
         _ => "other",
     }
 }
@@ -354,7 +352,6 @@ fn backend_of(w: &str) -> wgpu::Backend {
         "vulkan" => wgpu::Backend::Vulkan,
         "dx12" => wgpu::Backend::Dx12,
         "metal" => wgpu::Backend::Metal,
-        "gl" => wgpu::Backend::Gl,
         _ => wgpu::Backend::Noop,
     }
 }
@@ -407,7 +404,7 @@ mod tests {
         for (backend, kind) in [
             (wgpu::Backend::Vulkan, wgpu::DeviceType::DiscreteGpu),
             (wgpu::Backend::Dx12, wgpu::DeviceType::IntegratedGpu),
-            (wgpu::Backend::Gl, wgpu::DeviceType::Other),
+            (wgpu::Backend::Vulkan, wgpu::DeviceType::Other),
             (wgpu::Backend::Metal, wgpu::DeviceType::Cpu),
             (wgpu::Backend::Dx12, wgpu::DeviceType::VirtualGpu),
         ] {
@@ -463,14 +460,20 @@ mod tests {
         let outcomes: Vec<(wgpu::Backend, Outcome)> = vec![
             (wgpu::Backend::Vulkan, Err("crashed".into())),
             (wgpu::Backend::Dx12, Ok(vec![adapter(wgpu::Backend::Dx12), adapter(wgpu::Backend::Dx12)])),
-            (wgpu::Backend::Gl, Ok(vec![adapter(wgpu::Backend::Gl)])),
+            (wgpu::Backend::Metal, Ok(vec![adapter(wgpu::Backend::Metal)])),
         ];
         let l = assemble(outcomes.iter());
         let backends: Vec<wgpu::Backend> = l.adapters.iter().map(|a| a.backend).collect();
-        assert_eq!(backends, [wgpu::Backend::Dx12, wgpu::Backend::Dx12, wgpu::Backend::Gl]);
+        assert_eq!(backends, [wgpu::Backend::Dx12, wgpu::Backend::Dx12, wgpu::Backend::Metal]);
         assert_eq!(l.failed, [Failed { backend: wgpu::Backend::Vulkan, how: "crashed".into() }]);
-        let gl_only = assemble(outcomes.iter().filter(|(b, _)| *b == wgpu::Backend::Gl));
-        assert_eq!((gl_only.adapters.len(), gl_only.failed.len()), (1, 0));
+        let one = assemble(outcomes.iter().filter(|(b, _)| *b == wgpu::Backend::Metal));
+        assert_eq!((one.adapters.len(), one.failed.len()), (1, 0));
+    }
+
+    /// No OpenGL driver is ever loaded: it is not in the build.
+    #[test]
+    fn opengl_is_not_in_the_build() {
+        assert!(!wgpu::Instance::enabled_backend_features().contains(wgpu::Backends::GL));
     }
 
     /// A backend asked for by name is the only one listed: `--gpu-backend` is \[23\]

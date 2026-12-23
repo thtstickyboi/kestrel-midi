@@ -4,7 +4,7 @@
 
 //! What `session::run` hands FalconEye: the render log's header, the \[1\]
 
-use super::renderlog;
+use super::{merlin_log::Sampler, renderlog};
 use crate::session::{Job, Observer, Phase, Plan, Setup, Tick, TrackProgress};
 use std::path::Path;
 use std::time::Instant;
@@ -87,11 +87,24 @@ pub(crate) struct Logged<'a> {
     /// The longest the host waited on the device since the last breadcrumb.
     max_wait_us: u64,
     vram: Option<crate::gpu::vram::VramWatch>,
+    merlin_log: Option<(std::path::PathBuf, bool)>,
+    sampler: Option<Sampler>,
 }
 
 impl<'a> Logged<'a> {
     pub(crate) fn new(inner: &'a mut dyn Observer) -> Logged<'a> {
-        Logged { inner, last: Instant::now(), max_wait_us: 0, vram: None }
+        Logged { inner, last: Instant::now(), max_wait_us: 0, vram: None, merlin_log: None, sampler: None }
+    }
+
+    pub(crate) fn enable_merlin(&mut self, log: &Path, profile: bool) {
+        self.merlin_log = Some((log.to_owned(), profile));
+    }
+
+    /// Stop the reader before DONE/ERROR and before the render log closes.
+    pub(crate) fn finish_merlin(&mut self, summary: Option<&crate::session::Summary>) -> bool {
+        let Some(reader) = self.sampler.take() else { return false };
+        reader.finish(summary);
+        true
     }
 
     fn vram_text(&self) -> String {
@@ -127,6 +140,11 @@ impl Observer for Logged<'_> {
 
     fn block(&mut self, t: &Tick) {
         renderlog::set_progress(true, t.driver.stats.blocks);
+        if let Some(sampler) = &self.sampler {
+            sampler.block(t);
+            self.inner.block(t);
+            return;
+        }
         self.max_wait_us = self.max_wait_us.max(t.driver.stats.last_wait_us);
         if t.last || self.last.elapsed().as_secs_f64() >= 1.0 {
             let d = &t.driver.stats;
@@ -185,6 +203,9 @@ impl Observer for Logged<'_> {
 
     fn merlin(&mut self, progress: &std::sync::Arc<crate::merlin::progress::MerlinProgress>) {
         renderlog::note("MERLIN", "a per-key render: it reports by stage, not by block");
+        if let Some((path, profile)) = self.merlin_log.take() {
+            self.sampler = Some(Sampler::start(progress, &path, profile));
+        }
         self.inner.merlin(progress);
     }
 

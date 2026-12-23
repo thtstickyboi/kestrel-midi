@@ -96,7 +96,7 @@
 
 [14] src/limiter.rs:353
 /// Second-order Butterworth high-pass on an interleaved stereo stream: the DC
-/// blocker, `--dc-blocker`.
+/// blocker, which `Config::dc_blocker` turns on.
 ///
 /// Coefficients from the RBJ cookbook at Q = 1/sqrt(2), run in f64 in
 /// transposed direct form II. The state carries across blocks, so the block

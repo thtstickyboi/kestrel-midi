@@ -68,7 +68,7 @@ fn main(
             voices[F_REGION * c + dst] = s.region;
             // [2]
             var slot_word = s.gate_slot;
-            if (NOTE_GRID) {
+            if (NOTE_GRID || MERGE_LENGTHS) {
                 slot_word = slot_word | (((u.env_phase + s.start_rel) % ENV_STEP) << GRID_SHIFT);
             }
             voices[F_GATE_SLOT * c + dst] = slot_word;
@@ -77,10 +77,15 @@ fn main(
             voices[F_NOTE_LO * c + dst] = s.note_id_lo;
             voices[F_NOTE_HI * c + dst] = s.note_id_hi;
             // [3]
-            voices[F_BORN_VARIANT * c + dst] = (s.variant + 1u) | (s.row_bias << 16u);
+            voices[F_BORN_VARIANT * c + dst] = (s.variant + 1u) | ((s.row_bias & 1u) << 16u);
+            if (COUNT_NOTES) {
+                // Mirrors `voice::copies_word`.
+                let copies = max(s.row_bias >> 16u, 1u);
+                voices[F_COPIES * c + dst] = (select(copies, 1u, (s.row_bias & 2u) != 0u) << 16u) | copies;
+            }
             voices[F_STOP_REL * c + dst] = 0u;
             // [4]
-            if (USE_LFO || USE_MOD_ENV) { voices[F_AGE * c + dst] = 0u - s.start_rel; }
+            if (USE_LFO || USE_MOD_ENV || INSTANT_NOTES) { voices[F_AGE * c + dst] = 0u - s.start_rel; }
             if (USE_MOD_ENV) { voices[F_REL_AGE * c + dst] = NO_RELEASE; }
             if (ANALYTIC) {
                 voices[F_ROT_C * c + dst] = bitcast<u32>(s.rotation_cosine);

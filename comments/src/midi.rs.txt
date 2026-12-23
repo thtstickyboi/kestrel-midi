@@ -256,20 +256,40 @@
         // the drums one channel over, which is worse than ignoring it.
 
 [40] src/midi.rs:900
-/// How much of a file `uses_extended_keys` reads, so that asking costs a
+/// How much of a file `scan_extended_keys` reads, so that asking costs a
 /// fraction of a second whatever the file: a window at the start of each track,
 /// the first thousand tracks, and 16 MiB in all.
 
-[41] src/midi.rs:907
-/// Whether a file has a note-on whose key is over 127, which is how a file
-/// written for the 31-EDO template says so (`edo31`). Such a key is
-/// not MIDI, and without `--31edo` it is played as the key its low seven
-/// bits name: the wrong note, with nothing to say so.
-///
-/// Looks at the start of each track only, so a file whose first such key comes
-/// later than that in every track is not seen.
+[41] src/midi.rs:910
+    /// A note-on whose key is over 127. Such a key is not MIDI, and without
+    /// `--31edo` it is played as the key its low seven bits name, as BASSMIDI
+    /// plays it.
 
-[42] src/midi.rs:938
+[42] src/midi.rs:914
+    /// A MIDI Tuning Standard scale/octave message, which a template file's
+    /// setup track carries to tune its three lanes.
+
+[43] src/midi.rs:920
+    /// Whether the file is written for the 31-EDO template: a key over 127
+    /// **and** a scale/octave tuning message. A key over 127 alone is not
+    /// enough: one file has millions of them and no tuning message, is no
+    /// template file, and was played as one in 1.3.0 and 1.4.0, retuned
+    /// (2026-10-23, the development notes).
+
+[44] src/midi.rs:930
+/// Look at the start of each track for a note key over 127 and a scale/octave
+/// tuning message. A file whose first such key or message comes later than
+/// that in every track is not seen, which is what `--31edo` is still for.
+
+[45] src/midi.rs:963
+/// Whether a file has a note-on whose key is over 127 at the start of a track.
+/// That alone does not make it a 31-EDO file; [`written_for_31edo`] decides that.
+
+[46] src/midi.rs:969
+/// Whether a file is written for the 31-EDO template, so that a render plays it
+/// as one without `--31edo` ([`ExtendedKeys::template`]).
+
+[47] src/midi.rs:975
 /// What a standard MIDI file says about itself before any event is decoded:
 /// the header fields, and where each track chunk sits.
 ///
@@ -278,23 +298,23 @@
 /// way, and a selection can be thousands of files, each of which would
 /// otherwise cost a read window and a file handle per track.
 
-[43] src/midi.rs:949
+[48] src/midi.rs:986
     /// Tracks the MThd chunk claims. A truncated or hand-edited file can
     /// disagree with what the chunk walk actually finds.
 
-[44] src/midi.rs:952
+[49] src/midi.rs:989
     /// `(data offset, length)` of every MTrk chunk, each length clamped to
     /// what the file really holds.
 
-[45] src/midi.rs:955
+[50] src/midi.rs:992
     /// MTrk chunks whose declared length ran past the end of the file, which
     /// is what an interrupted download or copy looks like.
 
-[46] src/midi.rs:989
+[51] src/midi.rs:1026
         // Walk the chunk list. Only the 8-byte headers are read, so this is a
         // handful of seeks even on a 40 GB file.
 
-[47] src/midi.rs:1011
+[52] src/midi.rs:1048
                 // An unrecognised tag with no body is not a chunk, and the
                 // walk must stop rather than step over it. Exporters pad the
                 // end of a file with zeros, and every 8 zero bytes then parse
@@ -305,43 +325,56 @@
                 // busy, the disk idle, and nothing logged between the
                 // soundfont and the track count.
 
-[48] src/midi.rs:1038
+[53] src/midi.rs:1075
+/// A controller, program, bend or tuning event some track sent, as the tracks
+/// that share its channel hear it. `TrackSelection::shared`.
+
+[54] src/midi.rs:1085
 /// What a per-track render reads: some of a file's tracks, timed by the whole
 /// file's tempo map. `tracks::TrackScan::selection` builds one.
 
-[49] src/midi.rs:1042
+[55] src/midi.rs:1089
     /// Tracks to read, 0-based: the one being rendered, and the setup tracks
     /// when they apply.
 
-[50] src/midi.rs:1045
+[56] src/midi.rs:1092
     /// Every FF 51 in the file, in the merged stream's order. Played in place
     /// of the selected tracks' own, which are dropped: whichever track carried
     /// a tempo change, it times every track. Shared: every stem of a file
     /// reads the same map, and one file's map is 274,148 events.
 
-[51] src/midi.rs:1050
+[57] src/midi.rs:1097
     /// The file's chunk table, as the scan read it. Shared for the same
     /// reason: reading it again for each track of a file of tens of
     /// thousands would be billions of chunk headers before a note played.
 
-[52] src/midi.rs:1054
+[58] src/midi.rs:1101
     /// The tick of the whole file's last event other than a tempo change. The
     /// render treats the stream as ending there and not before, which is where
     /// a render of the whole file would, so a note the track leaves sounding
     /// is released at the same frame.
 
-[53] src/midi.rs:1061
+[59] src/midi.rs:1106
+    /// `SetupTracks::Channel`: what every track of the file sends to the
+    /// channels the rendered track plays on, in the merged stream's order.
+    /// Played beside the track, whose own are skipped here because it reads
+    /// them itself. `tracks` is then the one track, and ports are kept rather
+    /// than folded: with other tracks' controllers in play, channel 1 of port A
+    /// and channel 1 of port B have to stay two channels. Shared between the
+    /// stems that play the same channels.
+
+[60] src/midi.rs:1116
 /// A k-way merge of some tracks on one thread: each track's reader, the event
 /// it has decoded ahead and is holding, and a heap of those events' keys.
 ///
 /// The whole of `MidiStream` when it reads on the caller's thread, and one
 /// worker's share of it when it does not (`par`).
 
-[54] src/midi.rs:1074
+[61] src/midi.rs:1129
     /// The readers as they stand, each holding the event it decoded last, if
     /// any, which is `pending`'s.
 
-[55] src/midi.rs:1089
+[62] src/midi.rs:1144
         // Replace the root in place rather than `pop` then `push`.
         //
         // Those are a sift-down *and* a sift-up per event, and this is the
@@ -360,19 +393,19 @@
         // the sift-down exit early, since the next event from that track is
         // usually still the smallest.
 
-[56] src/midi.rs:1117
+[63] src/midi.rs:1172
             // Exhausted, so the entry leaves. `PeekMut::pop` costs what the
             // old path paid on every event, and this happens once per track.
 
-[57] src/midi.rs:1164
+[64] src/midi.rs:1219
 /// What it takes to open a stream's readers again, from anywhere: the file,
 /// each track's chunk, and how its readers were set up.
 
-[58] src/midi.rs:1175
+[65] src/midi.rs:1230
     /// A reader of the stream's track `t` at its start, with a window of
     /// `window` bytes.
 
-[59] src/midi.rs:1186
+[66] src/midi.rs:1241
 /// Tick-ordered merge of every track in a standard MIDI file, or of the tracks
 /// a `TrackSelection` names.
 ///
@@ -383,23 +416,27 @@
 /// is exactly the order of one merge over every track -- the same events in the
 /// same order, and the same `save_state`, as on the caller's thread.
 
-[60] src/midi.rs:1196
+[67] src/midi.rs:1251
     /// The merge, while it runs on the caller's thread. Its readers move to
     /// the workers when they start, and come back when they stop.
 
-[61] src/midi.rs:1199
+[68] src/midi.rs:1254
     /// The merge on worker threads, from the first event on when `threads` is
     /// more than 0.
 
-[62] src/midi.rs:1203
+[69] src/midi.rs:1258
     /// Events a worker's chunk holds; 0 for `par`'s own choice. The tests set
     /// it small, to cross chunk boundaries everywhere.
 
-[63] src/midi.rs:1209
+[70] src/midi.rs:1264
     /// A selection's tempo map, played beside the tracks, and how far it has
     /// got. Empty for a whole file, whose tracks carry their own.
 
-[64] src/midi.rs:1227
+[71] src/midi.rs:1268
+    /// `TrackSelection::shared`, how far it has got, and the track whose own
+    /// events in it are skipped.
+
+[72] src/midi.rs:1287
     /// `open`, reading note keys as the 31-EDO template writes them --
     /// 0 to 255, where a key is otherwise ANDed down to seven bits -- when
     /// `wide`. It has to be said at the start: the first event of every track
@@ -410,9 +447,11 @@
     /// more (`window_share`). `READ_BUDGET` for a stream that is the only
     /// one on its file; a caller opening more divides it between them.
 
-[65] src/midi.rs:1243
+[73] src/midi.rs:1303
     /// Read only the tracks `sel` names, with every port folded onto port A
-    /// and the tracks' own tempo changes replaced by `sel.tempo`.
+    /// and the tracks' own tempo changes replaced by `sel.tempo`. With
+    /// `sel.shared`, its events are merged in where the whole file has them and
+    /// the ports are kept.
     ///
     /// Among the selected tracks, events on one tick keep the order a whole
     /// file's stream gives them, by track and then by position. A tempo change
@@ -421,24 +460,24 @@
     /// first, because the clock's base frame is where the old tempo put that
     /// tick.
 
-[66] src/midi.rs:1256
+[74] src/midi.rs:1318
     /// `open_tracks`, with `open_keys`' `wide` and `read_budget`. The budget
     /// is shared by the selected tracks only.
 
-[67] src/midi.rs:1278
+[75] src/midi.rs:1343
         // Said once, by the whole file's render; a per-track render opens the
         // file once a track and would say it thousands of times.
 
-[68] src/midi.rs:1306
+[76] src/midi.rs:1371
         // The windows are the budget's however the merge runs: on worker
         // threads these same readers move to the workers, windows and all.
 
-[69] src/midi.rs:1335
+[77] src/midi.rs:1403
     /// For a selection, the frame at `rate` its `end_tick` falls on, which is
     /// where a whole-file render finds the stream exhausted. `None` for a
     /// whole file, which ends where its events do.
 
-[70] src/midi.rs:1358
+[78] src/midi.rs:1426
     /// Bytes of track data decoded so far.
     ///
     /// A streamed file has no length in seconds until it has been read to the
@@ -455,16 +494,16 @@
     /// chunks being read were begun, which runs a chunk or so behind and gets
     /// to the total at the same moment.
 
-[71] src/midi.rs:1381
+[79] src/midi.rs:1449
     /// Time spent waiting for the worker threads to hand over events: what the
     /// caller would have gained from more of them. Zero on one thread.
 
-[72] src/midi.rs:1387
+[80] src/midi.rs:1455
     /// Merge on `threads` worker threads from the first event on, or on the
     /// caller's thread if 0. Asked before the first `next`; the same events
     /// in the same order either way. `par` has how the tracks are shared.
 
-[73] src/midi.rs:1402
+[81] src/midi.rs:1470
     /// Where every track is, for a snapshot: how far into its chunk, and the
     /// event it has decoded ahead and is holding. The heap is not kept, because
     /// it is exactly the held events keyed by their ticks and the track's
@@ -477,7 +516,11 @@
     /// again from where they stood when the chunk being taken was begun. The
     /// one cost of that is here, a chunk's events at most a worker.
 
-[74] src/midi.rs:1431
+[82] src/midi.rs:1496
+        // Only when there are any, so every other checkpoint keeps the layout
+        // it had; a resume runs the command the checkpoint was made with.
+
+[83] src/midi.rs:1504
     /// Go on from a saved position. The stream must have been opened on the
     /// same file and the same tracks, as `Driver::open*` does; the number of
     /// tracks is checked, and the file itself is the caller's fingerprint.
@@ -485,23 +528,28 @@
     /// Workers reading ahead are stopped first, and what they read is dropped.
     /// The merge goes back to them at the next event.
 
-[75] src/midi.rs:1459
+[84] src/midi.rs:1539
     /// Next event in tick order, or None at the end of the file.
     ///
     /// Deliberately not an `Iterator`: the borrow of `self` that an iterator
     /// would need conflicts with the per-track readers this pulls from.
 
-[76] src/midi.rs:1471
+[85] src/midi.rs:1551
     /// A selection's next event: its tempo map merged with its tracks, whose
-    /// own tempo changes the map already holds.
+    /// own tempo changes the map already holds, and with the channel events
+    /// other tracks share with it.
 
-[77] src/midi.rs:1522
+[86] src/midi.rs:1565
+                // On one tick the earlier track goes first, as in the whole
+                // file's merge. Never the same track: its own are skipped.
+
+[87] src/midi.rs:1625
     /// BASSMIDI's own MIDI file player, and so Keppy's MIDI Converter: a change
     /// takes effect on the first whole sample at or after its tick, and the
     /// ticks the old tempo ran past it carry into the new one. The default since
     /// 2026-09-17, when a file's author called that version correct.
 
-[78] src/midi.rs:1528
+[88] src/midi.rs:1631
     /// The tempo map exactly: every event on the first whole sample at or after
     /// the time the map gives its tick, however many changes come before it.
     /// What OmniConverter does, which times events itself and hands BASSMIDI
@@ -509,7 +557,7 @@
     /// MIDI editor's length says. Asked for 2026-10-23 as an opt-in, after a
     /// third file sounded different from OmniConverter's render.
 
-[79] src/midi.rs:1554
+[89] src/midi.rs:1671
 /// Converts ticks to absolute output frames the way BASSMIDI does, tracking
 /// tempo changes as they arrive in the merged stream. [`TempoTiming::Exact`]
 /// is the other way, the tempo map exactly; see the end of this comment.
@@ -552,35 +600,48 @@
 /// exact in integers because `den`, `1_000_000 * ppq`, does not move with the
 /// tempo. The two agree wherever every change lands on a whole sample, which
 /// includes every file with one tempo.
+///
+/// **A simulated player** (`rts`) comes after all of that. The tempo map is
+/// walked as it always is, and only the frame an event is given moves, to when
+/// the player would have delivered it. A tempo change is the file's and not an
+/// event the player sends, so it keeps its place.
 
-[80] src/midi.rs:1602
+[90] src/midi.rs:1724
     /// Under the exact timing, how far past `base_frame` the tick `base_tick`
     /// falls, in units of `1 / den` frames: always under `den`. 0 under
     /// BASSMIDI's.
 
-[81] src/midi.rs:1610
+[91] src/midi.rs:1732
     /// How far past `base_tick` the tick position had already run by
     /// `base_frame`, in ticks. Zero until a change lands between samples.
 
-[82] src/midi.rs:1618
+[92] src/midi.rs:1740
     /// The last tick `frame_at_cached` was asked about and the answer, under
     /// the tempo in force; cleared by anything that moves the clock. Not saved:
     /// it is a function of the fields above and the tick.
 
-[83] src/midi.rs:1648
+[93] src/midi.rs:1744
+    /// Who delivers the events. Configuration, like `timing`, and with nothing
+    /// of its own to save.
+
+[94] src/midi.rs:1747
+    /// For `frame_at_cached`: a frame that was asked of `player`, and what it
+    /// answered, which is the answer for every frame between the two as well.
+
+[95] src/midi.rs:1779
     /// Take a new tempo's ratio, and the carried overshoot in its frames. The
     /// expressions match the per-call ones they replaced term for term, so the
     /// frames come out bit for bit the same.
 
-[84] src/midi.rs:1661
+[96] src/midi.rs:1792
     /// Whole frames from `base_frame` to the first one whose tick position has
     /// reached `tick`.
 
-[85] src/midi.rs:1675
+[97] src/midi.rs:1806
         // What is left of a frame, less the overshoot already run, which is
         // how many frames of this tempo those ticks are worth.
 
-[86] src/midi.rs:1681
+[98] src/midi.rs:1812
     /// For a snapshot. Everything but the division and the rate, which the
     /// render's own settings fix; the two are written anyway so that a snapshot
     /// made at another rate is refused rather than played back wrong.
@@ -590,25 +651,25 @@
     /// `carry` is written last and only under it, so that a checkpoint under
     /// BASSMIDI's timing has the layout it always had (`resume::FORMAT` 1).
 
-[87] src/midi.rs:1745
+[99] src/midi.rs:1876
         // What the memo holds was worked out under the tempo this replaces. (A
         // stream only asks ticks from this one on, and this tick's frame does not
         // move; it is cleared because it is a function of the clock, not of that.)
 
-[88] src/midi.rs:1752
+[100] src/midi.rs:1883
                 // The tick position `n` frames in, less `tick`: exact as a rational
                 // over `num`, and never negative, since `n` is the first frame there.
 
-[89] src/midi.rs:1759
+[101] src/midi.rs:1890
             // Where `tick` falls exactly, whole frames into `base_frame` and the
             // part frame into `carry`. `den` is the same under the new tempo, so
             // the part frame needs no converting.
 
-[90] src/midi.rs:1773
+[102] src/midi.rs:1904
     /// The frame an event at `tick` fires on. Always a whole frame; `f64` so
     /// callers that divide it into seconds need no cast.
 
-[91] src/midi.rs:1780
+[103] src/midi.rs:1912
     /// `frame_at`, which remembers the tick it last answered for.
     ///
     /// **Black MIDI is written on a grid, and nearly every event is on the tick
@@ -620,21 +681,21 @@
     /// `set_tempo` is the only thing that moves the clock, so remembering it
     /// returns the same bits.
 
-[92] src/midi.rs:1803
+[104] src/midi.rs:1944
 // ---------------------------------------------------------------------------
 // writer, for generating test material
 // ---------------------------------------------------------------------------
 
-[93] src/midi.rs:1807
+[105] src/midi.rs:1948
 /// Minimal SMF writer. Only used by tests and the `gen-test-midi` CLI command,
 /// but it lives here so the format constants stay in one file.
 
-[94] src/midi.rs:1824
+[106] src/midi.rs:1965
     /// A track of arbitrary events, each written verbatim after its delta:
     /// meta events and SysEx as well as channel messages. The sort is stable,
     /// so events on one tick keep the order they were given in.
 
-[95] src/midi.rs:1895
+[107] src/midi.rs:2036
     /// A tempo change between two samples fires on the later one and carries
     /// the ticks it ran past into the new tempo, as BASSMIDI does.
     ///
@@ -645,113 +706,113 @@
     /// 25,321.77. BASSMIDI plays it 12.599 ms early, 604.8 frames, and so does
     /// this.
 
-[96] src/midi.rs:1913
+[108] src/midi.rs:2054
     /// On a sample boundary nothing carries: the same pattern with an 800-tick
     /// fast segment, exactly 45 frames, which BASSMIDI plays exactly.
 
-[97] src/midi.rs:1925
+[109] src/midi.rs:2066
     /// The same burst under `--tempo-timing exact`: nothing carries, so tick
     /// 3618 is on the first frame at or after the textbook 25,321.77, where
     /// BASSMIDI's player has it 604.8 frames early.
 
-[98] src/midi.rs:1936
+[110] src/midi.rs:2077
         // On a sample boundary the two timings agree, as they do wherever every
         // change lands on one.
 
-[99] src/midi.rs:1944
+[111] src/midi.rs:2085
     /// A user's file, in small (2026-10-23): a tempo that wobbles every 10
     /// ticks, each segment a part frame long, adding up to exactly the time one
     /// steady tempo gives. Under the exact timing every bar lands where the
     /// steady file's does; under BASSMIDI's player each change leaves its part
     /// frame behind, and the bars drift.
 
-[100] src/midi.rs:1951
+[112] src/midi.rs:2092
         // At 960 PPQ and 48 kHz, 10 ticks at `us` per beat are `us / 2000`
         // frames: 1.5005 and 1.4995, so each pair is exactly 3.
 
-[101] src/midi.rs:1972
+[113] src/midi.rs:2113
     /// The exact timing is the exact rational time of each tick, rounded up to a
     /// frame, over random tempo maps at several divisions and rates: every
     /// part frame carried, however many changes. The reference sums
     /// `ticks * us * rate` in 128 bits over `1_000_000 * ppq`.
 
-[102] src/midi.rs:1993
+[114] src/midi.rs:2134
                     // Anything from 30,000,000 bpm to 20, as the files in the
                     // reports have.
 
-[103] src/midi.rs:2007
+[115] src/midi.rs:2148
     /// A checkpoint of an exact clock carries its part frame: one loaded from it
     /// gives the frames the clock it was taken from gives. Under BASSMIDI's
     /// timing the layout is the one checkpoints always had, so files made before
     /// the exact timing existed still load.
 
-[104] src/midi.rs:2022
+[116] src/midi.rs:2163
             // Division (1 + 4), rate, base frame, base tick, overshoot, num, den and
             // overshoot frames, 8 each: BASSMIDI's timing writes exactly that.
 
-[105] src/midi.rs:2044
+[117] src/midi.rs:2185
     /// The clock that remembers its last answer gives the bits the one that does
     /// not gives, through repeated ticks and through tempo changes. A tempo
     /// change moves what a tick before it is answered with, so the tick asked
     /// about just before a change is asked about again after it.
 
-[106] src/midi.rs:2069
+[118] src/midi.rs:2217
                         // A tempo change a little later, then straight away the
                         // tick the cache last held. A stream never asks that, but
                         // the answer is a function of the clock all the same.
 
-[107] src/midi.rs:2091
+[119] src/midi.rs:2239
     /// A track chunk of bytes that mostly make events, and a few that do not:
     /// channel messages with and without a status byte, deltas of every length
     /// a reader accepts, meta events, SysEx, a stray byte now and then, and a
     /// `tail` of whatever the caller wants to see the end of the track do.
     /// Long enough to cross the reader's window several times.
 
-[108] src/midi.rs:2105
+[120] src/midi.rs:2253
         // A status to run on from the first event, so that a stream is not
         // garbage before it has seen one.
 
-[109] src/midi.rs:2115
+[121] src/midi.rs:2263
                 // The longest delta a reader accepts, which the window path
                 // leaves to the general one.
 
-[110] src/midi.rs:2147
+[122] src/midi.rs:2295
                 // The status byte again, so a message is in running status on
                 // the one it just repeated.
 
-[111] src/midi.rs:2163
+[123] src/midi.rs:2311
             // A byte that is part of no event, rarely: where the track goes from
             // here is the general path's to say.
 
-[112] src/midi.rs:2174
+[124] src/midi.rs:2322
     /// The decoder that takes a channel message straight out of the window and
     /// the one that reads a byte at a time agree on every event, every tick and
     /// the position the track has got to, over bytes that are not all events.
 
-[113] src/midi.rs:2221
+[125] src/midi.rs:2369
     /// Stepping over the notes of other keys a run at a time lands where
     /// decoding them one by one does, whatever the track holds: the same next
     /// event, tick, count of events behind it, and position, past every window
     /// and with the window's end moving as a group pass moves it.
 
-[114] src/midi.rs:2289
+[126] src/midi.rs:2437
     /// The window is how often the file is read and nothing else: a track read
     /// a byte at a time, a few bytes either side of the 16 the fast path wants,
     /// or at the floor, decodes to what the largest window gives, event for
     /// event and position for position.
 
-[115] src/midi.rs:2322
+[127] src/midi.rs:2470
     /// A stream's windows add up to its budget at most, a track never gets more
     /// than itself or `TRACK_BUF`, what a short track does not use goes to the
     /// long ones, and the floor holds however many tracks there are.
 
-[116] src/midi.rs:2361
+[128] src/midi.rs:2509
     /// A saved position is in bytes of the chunk, not in windows, so a stream
     /// goes on from one saved by a stream whose windows were another size, as
     /// a checkpoint from a build with the old 256 KiB windows is loaded into
     /// one with smaller ones.
 
-[117] src/midi.rs:2405
+[129] src/midi.rs:2553
     /// Trailing padding must not be walked eight bytes at a time.
     ///
     /// Exporters pad the end of a file with zeros, and every 8 zero bytes
@@ -765,7 +826,7 @@
     /// behaviour instead: the padding is skipped, the tracks are all found,
     /// and it happens promptly.
 
-[118] src/midi.rs:2452
+[130] src/midi.rs:2600
     /// A file that moves its drums with SysEx must not be read as melodic.
     ///
     /// The GS block number is not the channel number, and the two agree
@@ -775,58 +836,62 @@
     /// channel 10 and 2 on channel 11 for a file whose SysEx writes block 0
     /// with 01 and block A with 02.
 
-[119] src/midi.rs:2487
+[131] src/midi.rs:2635
         // A GS message to some other address, a master volume, and a truncated
         // header all have to fall through rather than be guessed at.
 
-[120] src/midi.rs:2498
+[132] src/midi.rs:2646
     /// The head-and-skip read has to leave the cursor exactly at the end of the
     /// SysEx, whether the message is shorter or longer than the buffer.
 
-[121] src/midi.rs:2506
+[133] src/midi.rs:2654
         // Two SysEx messages either side of the 10-byte peek: a 5-byte GM
         // System On, then a 40-byte bulk dump that is not recognised.
 
-[122] src/midi.rs:2549
+[134] src/midi.rs:2697
     /// The FF 21 port meta event, read the way BASSMIDI was measured
     /// reading it on 2026-09-22 -- per track, from its own
     /// position on, and ignored unless it carries exactly one byte -- but
     /// folded to Domino's sixteen ports rather than BASSMIDI's eight. A GS part
     /// message lands on its track's port.
 
-[123] src/midi.rs:2564
+[135] src/midi.rs:2712
         // Port 1 from the start, then back to 0 mid-track, then 17 -- which
         // folds onto port 1 -- and a running-status message after that.
 
-[124] src/midi.rs:2609
+[136] src/midi.rs:2757
     /// A scale/octave tuning message is read as one event for each pitch class
     /// of each channel it names, in order and on its own tick, and on its
     /// track's port.
 
-[125] src/midi.rs:2614
+[137] src/midi.rs:2762
         // Channels 1 and 16 (mask 02 00 01), C raised 20 cents and the rest
         // lowered by their pitch class in whole cents, in the two-byte form.
 
-[126] src/midi.rs:2654
+[138] src/midi.rs:2802
         // The other track's controller is on the same tick, and ties between
         // tracks go by track order: after all of it, since the run is read
         // before the track goes on.
 
-[127] src/midi.rs:2663
+[139] src/midi.rs:2811
     /// A stop can fall anywhere in that run -- the next block's first event is
     /// held by the driver and the reader's own next one by the stream -- and
     /// going on from a saved state has to give the rest of it, whole.
 
-[128] src/midi.rs:2699
+[140] src/midi.rs:2847
     /// A single-note change with more keys than the 32-byte head holds, a bulk dump of
     /// 406 bytes, and a scale/octave message, in one track with notes between them.
 
-[129] src/midi.rs:2810
+[141] src/midi.rs:2958
     /// Without being asked a note key is its low seven bits, as BASSMIDI reads
     /// it; asked, it is all eight. The scan that looks for a template file finds
     /// a key over 127 and not an ordinary file.
 
-[130] src/midi.rs:2865
+[142] src/midi.rs:3009
+        // A key over 127 is the template only beside a scale/octave tuning
+        // message, here in a setup track of its own.
+
+[143] src/midi.rs:3028
     /// A file cut short mid-track still opens, and the header reader says so.
     ///
     /// The guided renderer reports this rather than refusing the file: the
@@ -834,12 +899,12 @@
     /// interrupted download, and the count is the difference between "valid"
     /// and "valid, but damaged".
 
-[131] src/midi.rs:2898
+[144] src/midi.rs:3061
     /// Progress climbs monotonically and lands on exactly the total when the
     /// stream runs out -- not short of it, which would leave a bar at 99%, and
     /// not past it.
 
-[132] src/midi.rs:2940
+[145] src/midi.rs:3103
     /// Tracks enough to share several ways and of every size, all starting at
     /// tick 0 with runs of zero deltas, so a tie between tracks is the usual
     /// case: `random_track`s, with ports, tempo changes and running status; one
@@ -847,18 +912,18 @@
     /// begin part way through a run of `Tune` events; one that ends in a delta
     /// no reader accepts; and one with nothing in it.
 
-[133] src/midi.rs:2994
+[146] src/midi.rs:3157
     /// The merge on worker threads hands out every event the one-thread merge
     /// does, in its order, however the tracks are shared, however small the
     /// chunks and whatever windows the read budget gives the readers the
     /// workers take over; and its progress lands on the total.
 
-[134] src/midi.rs:3036
+[147] src/midi.rs:3199
     /// A stream on worker threads saves, at any event, the bytes the stream on
     /// one thread saves there -- at chunk boundaries, either side of them and
     /// between -- and a saved state loaded into one, fresh or already running
     /// ahead, goes on with the events the one thread goes on with.
 
-[135] src/midi.rs:3094
+[148] src/midi.rs:3257
     /// A selection -- some tracks, with the whole file's tempo map played
     /// beside them -- reads and saves the same on worker threads.

@@ -105,13 +105,13 @@
         // off table, so nothing ever releases this voice and the render is the
         // sustaining note the collapse wants.
 
-[9] src/merlin/kernel.rs:151
+[9] src/merlin/kernel.rs:152
             // The variant is already in `table`; see the doc comment. Leaving
             // it set would make the inner synth ask for a variant it was never
             // given and silently fall back to the base -- the same table, by a
             // route that only works by accident.
 
-[10] src/merlin/kernel.rs:160
+[10] src/merlin/kernel.rs:161
         // Build with the filter off. Velocity's cutoff is an LTI filter and
         // moves to a per-bus biquad (the development notes section 3(c)); leaving it
         // in the kernel is what made the reference bank's 128 velocity layers
@@ -133,7 +133,13 @@
         // the other 42. Double-filtered against the bus biquad, that nulls at
         // -18.8 dB.
 
-[11] src/merlin/kernel.rs:200
+[11] src/merlin/kernel.rs:201
+    /// [`Kernel::from_cmd`] with the note's attack and decay changes replayed:
+    /// each change a params variant of `table` with the note's row changed,
+    /// and the channel rows naming the variant from the tile it starts on, as
+    /// the driver publishes them to the per-voice backend.
+
+[12] src/merlin/kernel.rs:261
     /// A kernel whose sustain was rendered somewhere else -- the device's
     /// kernel builder, `merlin::gpubuild` -- from the same command and table
     /// [`Kernel::from_cmd`] would have rendered it from.
@@ -142,21 +148,21 @@
     /// the command is rewritten the same way, so the two constructors give the
     /// same kernel to within what two renders of one note differ by.
 
-[12] src/merlin/kernel.rs:237
+[13] src/merlin/kernel.rs:298
     /// The same waveform rendered to at least `frames`.
     ///
     /// Re-rendered from the start rather than continued, because continuing
     /// means keeping a `CpuSynth` alive per waveform. Callers double, so the
     /// restarts are amortised.
 
-[13] src/merlin/kernel.rs:256
+[14] src/merlin/kernel.rs:317
     /// The kernel for release reference point `dj`, per section 3b.
     ///
     /// A note released at any `D` in this bucket is then this waveform scaled
     /// by `r^(Dj - D)` on its impulse gain -- no second kernel, and no
     /// bucketing error in the envelope.
 
-[14] src/merlin/kernel.rs:265
+[15] src/merlin/kernel.rs:326
     /// The same kernel, but only `[from, from + len)` of it.
     ///
     /// **This is what the frequency-domain delay line actually caches**, and
@@ -177,7 +183,7 @@
     /// the note -- so the ring depth stops depending on how long a note is held
     /// and there is no longest note any more.
 
-[15] src/merlin/kernel.rs:290
+[16] src/merlin/kernel.rs:351
     /// [`Kernel::segment`] and [`partition`] in one pass: the segment
     /// `[from, from + lags * p)` laid straight into `out` as `lags` partitions
     /// of `p` frames, each zero-padded to `2p`, which is the `lags * 2p` reals
@@ -196,14 +202,14 @@
     /// staging buffer is. It is also only ever written, never read back, since
     /// that memory is write-combined on some drivers and a read from it is slow.
 
-[16] src/merlin/kernel.rs:318
+[17] src/merlin/kernel.rs:379
     /// The shared core: `rows` rows of `row` frames of the kernel starting at
     /// `from`, row `k` written at `out[k * stride..]`, with the rest of its
     /// stride and every frame past the end of the render zero.
     ///
     /// `segment` is the one-row case with no padding.
 
-[17] src/merlin/kernel.rs:354
+[18] src/merlin/kernel.rs:415
         // The release multiplies **at** frame `dj`, not after it: `cpu.rs`
         // advances the envelope before scaling the sample, so the first
         // released frame already carries one factor of `release_coef`. Getting
@@ -211,13 +217,13 @@
         // about -11 dB and looks like a convolution bug rather than an
         // envelope one.
 
-[18] src/merlin/kernel.rs:371
+[19] src/merlin/kernel.rs:432
             // Frames before the reference point are the sustain as it is. The
             // rest are scaled by the running release factor, which is carried
             // from one row into the next so it is the product the unsplit loop
             // forms and not a fresh `powi` per row.
 
-[19] src/merlin/kernel.rs:387
+[20] src/merlin/kernel.rs:448
 /// Split a kernel into `lags` partitions of `p` frames, each zero-padded to
 /// `2p`, laid out as the `lags * 2p` reals `Fft::r2c` wants.
 ///
@@ -225,7 +231,7 @@
 /// performs equal the linear one the audio needs: a `p`-frame input block
 /// against a `p`-frame partition is `2p-1` long and fits.
 
-[20] src/merlin/kernel.rs:406
+[21] src/merlin/kernel.rs:467
 /// Partition a kernel and transform it into the `lags * bins` complex the FDL
 /// indexes as `[k][bin]`.
 ///
@@ -237,11 +243,11 @@
 /// output into the cache pages on the device. At ~1.1 ms a kernel this path
 /// was 5.2 s of a 48 s render, most of it the submit and the wait.
 
-[21] src/merlin/kernel.rs:426
+[22] src/merlin/kernel.rs:487
 /// A spawn command for one freshly-built voice, for the `(region, key, vel)`
 /// entry point above.
 
-[22] src/merlin/kernel.rs:455
+[23] src/merlin/kernel.rs:516
 /// The first frame at which a region's amplitude envelope has stopped moving.
 ///
 /// Section 3b's analytic release is exact only from here on, so this is what
@@ -270,7 +276,27 @@
 /// Public so `examples/merlin_flat.rs` can measure it against a real bank
 /// using this code rather than a copy of it.
 
-[23] src/merlin/kernel.rs:505
+[24] src/merlin/kernel.rs:566
+/// A note's attack and decay as CC73 and CC75 moved them while it sounded
+/// (`Config::merlin_km_envelope`): from frame `at[i]` of the note (a whole
+/// number of gate tiles, where the per-voice backend reloads a voice's params)
+/// the note runs at `rate[i]`, `end[i]` and `coef[i]` in place of its params'
+/// `attack_rate`, `attack_end` and `decay_coef`. Up to four changes; `n` is
+/// how many. Its waveform is its own, rendered with the changes replayed
+/// ([`Kernel::from_cmd_sched`]).
+
+[25] src/merlin/kernel.rs:599
+/// The envelope a note with `sched` plays, stepped frame by frame as `cpu.rs`
+/// steps it from frame 0, for at most `most` frames: the levels, and the frame
+/// it settles on (its sustain, or silence for a sustain at the floor) if that
+/// comes within them, where the levels stop. With an empty schedule the levels
+/// are [`env_at`]'s.
+
+[26] src/merlin/kernel.rs:632
+/// [`env_at`] for a note whose attack or decay changed under it: the
+/// replayed envelope at frame `n`, the settled level from its settle on.
+
+[27] src/merlin/kernel.rs:650
 /// The amplitude envelope of a **sustaining** note at frame `n`.
 ///
 /// This is `cpu.rs`'s `ENV_ATTACK` / `ENV_DECAY` / `ENV_SUSTAIN` arms in closed
@@ -296,15 +322,15 @@
 /// rather than sustaining, and this returns zero there -- which is what the
 /// reference plays.
 
-[24] src/merlin/kernel.rs:531
+[28] src/merlin/kernel.rs:676
     // Frames spent in `ENV_ATTACK`, hold included. The counter crosses on the
     // last of them and the level is pinned to 1.0 there.
 
-[25] src/merlin/kernel.rs:557
+[29] src/merlin/kernel.rs:702
         // `cpu.rs` kills the voice here when the sustain is at the floor, and
         // pins it to `sustain` otherwise.
 
-[26] src/merlin/kernel.rs:569
+[30] src/merlin/kernel.rs:714
 /// How many frames a region's release takes to reach the envelope floor.
 ///
 /// **This is the kernel's length, and it is per region.** `merlin_kernel_frames`
@@ -325,12 +351,12 @@
 /// which a bank should not produce -- returns `usize::MAX`, and the caller
 /// clamps and says so rather than allocating for it.
 
-[27] src/merlin/kernel.rs:592
+[31] src/merlin/kernel.rs:737
         // The decay already ran to the floor and `cpu.rs` killed the voice
         // there, so there is no release to cache. `flat_from` is the whole
         // note.
 
-[28] src/merlin/kernel.rs:618
+[32] src/merlin/kernel.rs:763
 /// A copy of `params` with every filter disabled.
 ///
 /// Built once and reused: the reference bank's table is 22,528 rows, and

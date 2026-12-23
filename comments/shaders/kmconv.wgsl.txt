@@ -53,68 +53,118 @@
 /// frames and carry, `at`, the window's first frame in the song's master, and
 /// how many cells or pages each pass's list holds.
 
-[5] shaders/kmconv.wgsl:136
+[5] shaders/kmconv.wgsl:132
+    /// The gate tile, in frames, and its reciprocal as the host rounds it,
+    /// for the gain curves the mix multiplies some buses by.
+
+[6] shaders/kmconv.wgsl:138
+// ---------------------------------------------------------------------------
+// Moving filters (`Config::merlin_km_filter`): a bus whose notes' filter follows
+// their channel's CC74 and CC71. Its coefficients are rebuilt a gate tile at a
+// time from its resting filter and its filter group's offset rows, with
+// `bank::biquad_lowpass`'s formula, and ramp across each tile from the knot
+// before to the knot after, as `GainCurve` ramps a gain. Only the biquad passes
+// use these; another pass's layout has nothing at bindings 10-13.
+// ---------------------------------------------------------------------------
+
+[7] shaders/kmconv.wgsl:149
+/// Per bus: resting cutoff in cents, resonance in cB, the modulation
+/// envelope's reach below the cutoff, and the sample rate.
+
+[8] shaders/kmconv.wgsl:154
+/// `[groups][3]`: a group's first row in `f_rows`, how many it has, and the
+/// row its first is (0 for the song's; a bent pass's start later).
+
+[9] shaders/kmconv.wgsl:158
+/// A moving filter at one knot: its coefficients `(b0, b1, a1, a2)` and
+/// whether it is switched on there, 1 or 0.
+
+[10] shaders/kmconv.wgsl:165
+/// `(sin w, cos w, 1 - cos w)` for `w` in `[0, 0.98 pi]`, from their series.
+/// WGSL's own `sin` and `cos` promise only 2^-11 absolute, and a low cutoff's
+/// coefficients rest on `1 - cos w`, which at 165 Hz is 2.4e-4: a device that
+/// used that freedom would build the filter wrong. On the RTX 5060 the
+/// built-ins gave the same output to five places (2026-11-07), so this is a
+/// guard, not a fix. The series has no cancellation and is good to about 1e-7
+/// over the range.
+
+[11] shaders/kmconv.wgsl:179
+/// Bus `f`'s filter at knot `j` (frame `j * tile`, or `tau` in a bent pass,
+/// whose rows `KmGpu::warp_filter_rows` builds), which is its group's row
+/// `j - 1`: `make_params`' cutoff, resonance and switch, `biquad_lowpass`'s
+/// coefficients (clamped there, so a filter switched off still has some).
+
+[12] shaders/kmconv.wgsl:205
 /// One impulse: its index in the pairs buffer (`pair * n + frame`) and its
 /// left and right gain, weight included.
 
-[6] shaders/kmconv.wgsl:226
+[13] shaders/kmconv.wgsl:295
 /// Where frequency `-f` is, for the bin stored at `bin`. The transform leaves
 /// its output transposed: frequency `k2 + n2 * k1` is stored at `k2 * n1 + k1`.
 
-[7] shaders/kmconv.wgsl:255
+[14] shaders/kmconv.wgsl:324
         // `m + i * s` was transformed as one signal: both are real, so their
         // spectra come apart by Hermitian symmetry, and `conj(K)`'s spectrum
         // is `K` at the mirrored bin, conjugated.
 
-[8] shaders/kmconv.wgsl:308
+[15] shaders/kmconv.wgsl:377
 /// `[entries][7]`: `at, len, valid, plain, rel0, log2(r)` bits, and the frames
 /// to a stereo kernel's right half, zero for a mono one.
 
-[9] shaders/kmconv.wgsl:365
+[16] shaders/kmconv.wgsl:434
     // `head.wgsl` applies the step at the end of iteration `n` once
     // `n + 1 >= hold`, so before iteration `j` it has been applied
     // `j - max(hold, 1) + 1` times.
 
-[10] shaders/kmconv.wgsl:379
+[17] shaders/kmconv.wgsl:448
     // `log2(r)` from the host, in f64, in what is `split` there: WGSL's
     // `log2` is only held to an absolute 2^-21 near one, and a release ratio
     // is 0.9998 or closer, where that is half a percent of the value -- and
     // `m` times it after the exponent, -77 dB on the first real null.
 
-[11] shaders/kmconv.wgsl:402
+[18] shaders/kmconv.wgsl:471
     // The range through the workgroup's memory, so the loop around the
     // barriers below is uniform.
 
-[12] shaders/kmconv.wgsl:410
+[19] shaders/kmconv.wgsl:479
     // The item's heads a batch at a time into the workgroup's memory, read
     // once there rather than by every invocation; each frame still sums them
     // in the item's order.
 
-[13] shaders/kmconv.wgsl:431
+[20] shaders/kmconv.wgsl:500
                 // The top bit of `cap` says a stereo waveform, its right half
                 // following its left.
 
-[14] shaders/kmconv.wgsl:476
+[21] shaders/kmconv.wgsl:545
 /// One impulse: its frame from the window's start, its kernel's row of
 /// `d_desc`, and its left and right gain, weight included.
 
-[15] shaders/kmconv.wgsl:558
+[22] shaders/kmconv.wgsl:627
 /// One impulse: its frame from the window's start, its kernel's row of
 /// `d_desc`, its left and right gain, weight included, and the frames from it
 /// to where the CC120 starts it fading, the first of them at full level.
 
-[16] shaders/kmconv.wgsl:667
+[23] shaders/kmconv.wgsl:736
 /// `[listed bus][chunk]` states: where each chunk ended from zero, then, once
 /// scanned, where it truly starts.
 
-[17] shaders/kmconv.wgsl:708
+[24] shaders/kmconv.wgsl:758
+        // A moving filter: coefficients a tile at a time, the output crossfaded
+        // to dry where it switches off. The filter runs on through it.
+
+[25] shaders/kmconv.wgsl:851
 /// Per filter, `CHUNK + 2` pairs: the first row of `A^k` for each `k` below
 /// `CHUNK`, then the two rows of `A^CHUNK`.
 
-[18] shaders/kmconv.wgsl:841
+[26] shaders/kmconv.wgsl:938
+        // No powers to read: the start state's response, run with no input
+        // through the chunk's own coefficients, on one thread.
+
+[27] shaders/kmconv.wgsl:1054
 /// `[moves][3]`: the bus, the page's first frame, and whether it takes the
 /// carry or is cleared.
 
-[19] shaders/kmconv.wgsl:907
-/// `[items][5]`: the song's first frame, whole `tau`, its fraction, `tau` a
-/// frame, frames.
+[28] shaders/kmconv.wgsl:1122
+/// `[items][9]`: the song's first frame, whole `tau`, its fraction, `tau` a
+/// frame, frames, the gain at the first frame (left, right), and what it adds
+/// a frame (left, right).

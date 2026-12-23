@@ -9,6 +9,7 @@ The [README](README.md) says how to use Kestrel. This is how it works inside, an
 - [Memory](#memory)
 - [Sizing a job with `info`](#sizing-a-job-with-info)
 - [Admission and voice stealing](#admission-and-voice-stealing)
+- [Realtime playback simulation](#realtime-playback-simulation)
 - [Limiting](#limiting)
 - [Merlin](#merlin)
 - [Matching BASSMIDI](#matching-bassmidi)
@@ -129,9 +130,17 @@ At its busiest the file has 5,338,314 voices sounding at once. With 13,421,568 s
 
 **Stealing** kills the voices with the lowest envelope level, ties broken by note id. Killing the earliest-started instead sounds backwards under saturation and is: the oldest voices are the mature, sounding ones. (A dev build keeps `--steal oldest` and `drop-new`, which refuses the incoming note, for comparison.)
 
-**Duplicate notes are coalesced** (`--coalesce`, on by default since 1.4.0). Layered tracks write the same note many times: same channel, key, velocity, tick and release. Those would build identical voices, so a look-ahead over the file turns them into one voice at the summed gain. It sounds the same to within float rounding (`N * g` is not the same float as `g + ... + g`), and a dense file keeps more of its notes, because far fewer voices are stolen or dropped. Coalescing is deterministic, but its output is not the bytes of an uncoalesced render, which is why `--coalesce off` exists.
+**Duplicate notes are coalesced** (`--coalesce`, on by default since 1.4.0). Layered tracks write the same note many times: same channel, key, velocity, tick and release. Those would build identical voices, so a look-ahead over the file turns them into one voice at the summed gain. Since 1.5.0 copies that are let go at different times share one too, where the region holds full level until its release: the voice counts how many copies are still held, and every copy let go falls at the same rate. That is close rather than exact, -113 dB peak or better against the unmerged render on two stretches of real files. The look-ahead is bounded by memory, 512 MiB, not by a count of notes. It sounds the same to within float rounding (`N * g` is not the same float as `g + ... + g`), and a dense file keeps more of its notes, because far fewer voices are stolen or dropped. Coalescing is deterministic, but its output is not the bytes of an uncoalesced render, which is why `--coalesce off` exists.
 
 **`--steal-percent`** (25) caps how much of the pool one block may replace. Unbounded, a block whose note-ons outnumber the pool replaces *every* voice, so no voice outlives the block it was born in and a saturated passage renders as a stream of 85 ms attack fragments instead of notes.
+
+## Realtime playback simulation
+
+`--rts` gives an offline render the timing of a player that looks at the MIDI once a video frame. The player is a sequence of frame boundaries, and an event is delivered at the first one at or after its own time, so events are late by up to a frame and never early. Order within a frame is the file's.
+
+Boundary `i` is `(i + offset(i)) * gap`, where the offset wobbles slowly inside `--rts-tol` and comes from a hash of the frame's number and `--rts-seed`. Nothing accumulates, so a boundary can be worked out without the ones before it: two renders are the same bytes, a checkpoint has nothing to save for it, and a track rendered alone uses the whole file's frames. The frame lengths are a model of a player, not a recording of one.
+
+At 60 Hz between 60% and 95% of the notes in the files tested start and end inside one frame, and so on one sample. BASSMIDI plays such a note through the first 4 ms step of its attack and lets it go, unless its release is over within a step, so `--rts` does too, on the 4 ms grid of `--note-grid`.
 
 ## Limiting
 
@@ -149,7 +158,7 @@ Every block leaves through one output stage, in this order: `--volume` above 100
 
 **`--volume`** at or below 100 scales the limited output, so 50 is exactly half the 100% file, sample for sample. Above 100 the extra goes in ahead of the limiter, which holds the ceiling. Until 1.2.1 it scaled every voice instead, so all of it went in ahead of the limiter. A dense mix sits far above full scale, so halving it still hit the ceiling: it eased the compression rather than lowering the file.
 
-**`--dc-blocker`** is a second-order Butterworth high-pass at 15 Hz ahead of the limiter. A very high voice count builds a pedestal: the near-DC part of each voice adds coherently, in proportion to the voice count, while the audible part adds at about its square root. The mix then carries a DC offset and a slow swell at the musical pulse, and the limiter spends headroom on them. On the densest passage tested, with a dark, heavily filtered library, 77% of the energy sat below 10 Hz. The blocker took that to 1.3% and brought the audible band up 2.7 dB. It takes 30 dB off at 2.6 Hz and moves the lowest piano fundamental, 27.5 Hz, by 0.37 dB. It is off by default because it changes every render's bytes. Like the volume it is linear, so 32-bit float stems still add up to the mix.
+**The DC blocker**, part of every render since 1.5.0 and a flag before that, is a second-order Butterworth high-pass at 15 Hz ahead of the limiter. A very high voice count builds a pedestal: the near-DC part of each voice adds coherently, in proportion to the voice count, while the audible part adds at about its square root. The mix then carries a DC offset and a slow swell at the musical pulse, and the limiter spends headroom on them. On the densest passage tested, with a dark, heavily filtered library, 77% of the energy sat below 10 Hz. The blocker took that to 1.3% and brought the audible band up 2.7 dB. It takes 30 dB off at 2.6 Hz and moves the lowest piano fundamental, 27.5 Hz, by 0.37 dB. It runs with every limiter setting, `off` included. Like the volume it is linear, so 32-bit float stems still add up to the mix.
 
 ## Merlin
 
@@ -157,11 +166,14 @@ Every block leaves through one output stage, in this order: `--volume` above 100
 
 - **A pre-pass ("Arming") reads the file** and counts the notes, pairs each note-on with its note-off so every note's length is known before it is rendered (which is what makes Merlin offline-only), and sizes the work from that. The notes then go into a key store, on disk when they do not fit in memory, grouped by key.
 - **Each key is rendered in windows.** The sound of a note is built by the same code as the CPU reference (`--backend cpu`), once for every distinct waveform; notes that share one share the work. The convolution is done in the frequency domain on the GPU, by an FFT written in WGSL with a frequency-domain delay line, and notes of one waveform that start on the same frame are read as one term rather than convolved one by one.
+- **A note-off ends the note its own track started,** and none when that track has none sounding there. On a file that lays hundreds of tracks over sixteen channels, pairing by channel and key alone lets one track's short notes end another's long ones. Kestrel's own renderer still pairs by channel, as BASSMIDI does.
+- **Channel controllers are followed while a note sounds.** Volume, pan and expression multiply the bus a note is mixed through, tremolo with them. CC74 and CC71 move that bus's filter. Vibrato is one more term in the bend. Portamento is part of the note's waveform. CC72 takes effect at the note-off and during the tail, and CC73 and CC75 replay the envelope of a note they change under.
+- **A key with more buses than one GPU binding holds** (2,047 MiB) is rendered in several runs, which add up to the same sound.
 - **A pitch bend that keeps moving is followed** by reading a note back through its channel's warped time, so the whole channel shares one clock and its notes still share kernels.
 - **The mix is deterministic.** Nothing in it uses a floating-point atomic, and two runs of the same file with the same settings write the same bytes. The limiter, volume and encoder then run on the finished mix, as they do for Kestrel.
 - **It is bounded by disk and by time, not by voices.** A file of 200 GB or more, or with more than 25 billion note-ons, is refused before the soundfont loads. The largest file tested, with a key store over a hundred gigabytes, took about 23 minutes on an 8 GB laptop card, and most of that was host work, reading and pairing the notes, rather than the GPU.
 - **It cannot be resumed,** because a render's state is spread over every key at once. A render that is stopped keeps nothing.
-- **What it does not do yet:** 31-EDO files, `--min-velocity`, per-track renders, analytic phase and layered soundfonts. Channel volume and/or expression are not properly applied yet.
+- **What it does not do yet:** 31-EDO files, `--min-velocity`, `--rts`, per-track renders, analytic phase and layered soundfonts. A release that CC72 makes longer than the soundfont's longest is cut where the longest ends.
 
 Merlin is held to BASSMIDI less closely than Kestrel is. A render of the same file is the same music, not the same bytes: Kestrel's pool lets notes go where it saturates and Merlin lets none go.
 

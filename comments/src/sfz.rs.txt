@@ -39,7 +39,15 @@
                 // An explicit sibling at this same level still wins, which is
                 // what `key=60 pitch_keycenter=62` is written to mean.
 
-[4] src/sfz.rs:126
+[4] src/sfz.rs:75
+    /// A value's first word: what a number, a note name or a keyword is read
+    /// from. A value runs to the next `opcode=` so that sample paths keep their
+    /// spaces, which also hands anything written after a number to it. One
+    /// library writes `key=82 /1/1` on 520 regions a file (the author's notes,
+    /// it seems): read whole, the key was not a number, the region lost it and
+    /// sounded on every key, eight wrong layers a note. BASSMIDI reads the 82.
+
+[5] src/sfz.rs:134
     /// `#define $NAME value`, longest name first.
     ///
     /// One table on the parser rather than one per file, because the scope of
@@ -49,18 +57,18 @@
     /// one keymap, include it once per layer with a different variable each
     /// time -- so per-file scoping would break the common case.
 
-[5] src/sfz.rs:140
+[6] src/sfz.rs:148
     /// Record a define, or redefine one.
     ///
     /// Redefinition is allowed and takes effect from that point on, which is
     /// how a library re-includes one keymap per velocity layer.
 
-[6] src/sfz.rs:149
+[7] src/sfz.rs:157
                 // Longest first, so `$KEYS` is matched before `$KEY`. Naive
                 // left-to-right replacement of the shorter name would leave an
                 // `S` welded onto the substituted value.
 
-[7] src/sfz.rs:157
+[8] src/sfz.rs:165
     /// Textually replace every `$NAME` that has been defined by this point.
     ///
     /// An undefined `$NAME` is left in place rather than blanked, so it
@@ -68,25 +76,25 @@
     /// Blanking it would produce a path that merely does not exist, which is
     /// the failure that was impossible to read in the first place.
 
-[8] src/sfz.rs:187
+[9] src/sfz.rs:195
     /// `default_path` is passed in rather than held on the parser because it
     /// is positional: a file may carry several `<control>` sections and each
     /// governs the regions that follow it, not the whole file.
 
-[9] src/sfz.rs:250
+[10] src/sfz.rs:258
             // Includes are substituted too: splitting a library by
             // variable-named directory is common, and resolving the include
             // first would defeat the whole mechanism.
 
-[10] src/sfz.rs:291
+[11] src/sfz.rs:299
                 // A value runs to the next `opcode=` on the line, so file
                 // names with spaces survive.
 
-[11] src/sfz.rs:317
+[12] src/sfz.rs:325
 /// Find where a value ends: just before the last whitespace-separated token
 /// that itself contains an `=`.
 
-[12] src/sfz.rs:348
+[13] src/sfz.rs:356
 /// Every region `path` defines, each with the `default_path` it was written
 /// under and everything it inherits merged in, in file order; and the parser,
 /// which resolves their sample paths and has counted what it did not know.
@@ -94,33 +102,42 @@
 /// `quiet` keeps a failed `#include` out of the log, for a caller that looks
 /// before `load` does and would otherwise report it twice.
 
-[13] src/sfz.rs:371
+[14] src/sfz.rs:379
     // One walk in file order, carrying everything a region inherits.
     // `default_path` is part of that: a library split into sections by sample
     // folder writes a `<control>` before each, and folding them all up front
     // made the last one govern every region in the file. That loads without
     // complaining, because the wrong sample is still a sample that exists.
 
-[14] src/sfz.rs:524
+[15] src/sfz.rs:544
                 // Hard pan the two halves of a stereo file, then let the
-                // region's own pan bias the pair.
+                // region's own pan balance the pair, as BASSMIDI does: each
+                // side stays on its side and the pan turns it up or down by
+                // the constant-power law, `sqrt 2 cos` for the left and
+                // `sqrt 2 sin` for the right, which is one at the centre.
+                // Measured 2026-11-07 on a sample of a different sine a side:
+                // at `pan=-64` BASSMIDI's left side is 1.35 times its level at
+                // the centre and its right 0.38, which this gives within 0.25
+                // dB at every pan from -100 to 100. It used to throw the pan
+                // away, so a bank that spreads its keys across the field
+                // (`pan=-64` to `+63`) played every key in the middle. A centred region is left exactly as it was.
 
-[15] src/sfz.rs:539
+[16] src/sfz.rs:576
             // A feature this build does not have. The render is wrong in a way
             // that is already known and written down, so name the feature
             // rather than listing its opcodes.
 
-[16] src/sfz.rs:543
+[17] src/sfz.rs:580
             // Unclassified: a typo in the file, or something nobody has looked
             // at yet. This is the line worth reading.
 
-[17] src/sfz.rs:658
+[18] src/sfz.rs:695
         // `None` here means the wav carried no `smpl` chunk. The fallback
         // spans the sample so an explicit `loop_mode=loop_continuous` still
         // has somewhere to loop, but it is recorded as undeclared so the
         // `loop_mode` default can tell the two apart.
 
-[18] src/sfz.rs:684
+[19] src/sfz.rs:721
             // **Not the wav's.** A region with no `pitch_keycenter` is rooted on
             // key 60, the SFZ default, and is not corrected by a fraction of a
             // semitone, whatever the file's `smpl` chunk says: BASSMIDI plays
@@ -132,19 +149,19 @@
             // fields -- which made the root key 0 for any wav with a chunk, five
             // octaves high for a region that leaves `pitch_keycenter` out.
 
-[19] src/sfz.rs:706
+[20] src/sfz.rs:743
 /// Every opcode this loader reads. Anything outside it is dropped, and being
 /// dropped silently is how a soundfont ends up sounding wrong for a session:
 /// a widely used piano port carries `fil_veltrack=9600` against an 89 Hz
 /// cutoff, and without it every note plays under an 89 Hz lowpass. So the set
 /// is written down and what falls outside it is counted and reported.
 
-[20] src/sfz.rs:759
+[21] src/sfz.rs:796
     // Read so that a rate and a delay with no depth -- inert in BASSMIDI too,
     // and what most libraries set -- are not reported. A depth or a fade that
     // would actually do something is reported by name in `region_from_opcodes`.
 
-[21] src/sfz.rs:768
+[22] src/sfz.rs:805
 /// Opcodes recognised as deliberately unimplemented, grouped by the feature
 /// they belong to so the log says *why* each one is being dropped.
 ///
@@ -157,41 +174,41 @@
 /// unclassified opcode, so the two can be reported in different words. Not a
 /// character an opcode name can contain.
 
-[22] src/sfz.rs:782
+[23] src/sfz.rs:819
     // What is left of the LFOs once `amplfo_*` and `pitchlfo_*` run on the SF2
     // oscillators: depth and rate driven by a controller or aftertouch, and
     // SFZ v2's numbered `lfoN_*`.
 
-[23] src/sfz.rs:789
+[24] src/sfz.rs:826
     // Effects. `CLAUDE.md` defers these until the throughput phases are done,
     // so they are omitted on purpose rather than missed.
 
-[24] src/sfz.rs:792
+[25] src/sfz.rs:829
     // Per-stage envelope velocity tracking. Not implemented because the unit
     // is genuinely ambiguous between generators -- seconds in SFZ v1's
     // `ampeg_vel2*`, percent in what this library appears to mean -- and
     // guessing wrong silently reshapes every envelope in the bank.
 
-[25] src/sfz.rs:810
+[26] src/sfz.rs:847
     // Voice-management semantics, not DSP. Needs the gate/ordinal path to
     // grow a self-masking rule.
 
-[26] src/sfz.rs:813
+[27] src/sfz.rs:850
     // Crossfade curve selection. The ramps themselves are implemented; only
     // the choice between the linear and equal-power pairings is not.
 
-[27] src/sfz.rs:819
+[28] src/sfz.rs:856
 /// Controller ranges: `loccN`/`hiccN`, which gate a region on a controller's
 /// value, and the `xfin_`/`xfout_` crossfades over one. Ignored without a
 /// word, decided 2026-09-19. BASSMIDI ignores the crossfades too, measured on
 /// every form of them; it does honour the plain range as a gate at the
 /// note-on, and that is left unimplemented on purpose rather than reported.
 
-[28] src/sfz.rs:861
+[29] src/sfz.rs:898
     // `key` is gone by now: `canonicalise` expanded it into the three
     // opcodes below at the level that wrote it.
 
-[29] src/sfz.rs:872
+[30] src/sfz.rs:909
         // `pitch_keycenter=sample`, SFZ 2: the wav's own unity note, from its `smpl`
         // chunk. A wav with none is rooted on 60, as a region that says nothing is.
         // **Not what BASSMIDI does**, which reads the word as key 0 and plays the
@@ -201,7 +218,7 @@
         // chunk's pitch fraction is not applied, as it is not for a region that names
         // no keycenter.
 
-[30] src/sfz.rs:911
+[31] src/sfz.rs:948
     // The default here follows the sample: a wav that declares a loop in its
     // `smpl` chunk gets looped. That makes an unrecognised `loop_mode` value
     // fail *towards looping*, which is why `off` mattered so much -- a region
@@ -209,31 +226,31 @@
     // anyway, for the whole length of the note. `off` is not in the SFZ 1.0
     // list but generators emit it constantly and every other player takes it.
 
-[31] src/sfz.rs:930
+[32] src/sfz.rs:967
         // Anything else is a value this build does not know. Falling through
         // to the sample's own loop silently is what hid `off`; say so instead.
 
-[32] src/sfz.rs:938
+[33] src/sfz.rs:975
     // Velocity crossfade. Absent opcodes keep the wide-open defaults, so a
     // region that sets only `xfout_*` still fades in from nothing.
 
-[33] src/sfz.rs:952
+[34] src/sfz.rs:989
     // A backwards pair would make the ramp run the wrong way and, worse, is
     // indistinguishable from a deliberate hard switch once clamped. Report it.
 
-[34] src/sfz.rs:965
+[35] src/sfz.rs:1002
     // `lorand`/`hirand` carve [0, 1) into slices; a note-on draws once and
     // keeps the regions whose slice contains the draw. Out-of-order or
     // out-of-range values are clamped rather than rejected: a slice that
     // cannot match would silently remove a sample from the library, which is
     // exactly the class of failure this loader is trying to stop having.
 
-[35] src/sfz.rs:981
+[36] src/sfz.rs:1018
         // Widened back to "always matches", not narrowed to "never matches".
         // An empty slice removes a sample from the library for the whole
         // render and nothing downstream would report it.
 
-[36] src/sfz.rs:991
+[37] src/sfz.rs:1028
     // These four opcodes are absolute positions in source frames, but the
     // `Region` stores offsets from the sample's own points, and `build_voice`
     // scales those offsets by the resample ratio before applying them. So the
@@ -241,7 +258,7 @@
     // already at pool rate, and mixing the two put an overridden loop up to a
     // resample ratio's worth of frames off its mark.
 
-[37] src/sfz.rs:1016
+[38] src/sfz.rs:1053
     // SFZ's amplitude and pitch LFOs, on the two SF2 oscillators the engine
     // already runs. Measured against BASSMIDI 2026-09-15 on a 400 Hz sine: a
     // triangle starting at zero, positive depth going up first, and the depth,
@@ -253,40 +270,40 @@
     // 8.176, which leaves a depth with no rate at the triangle's zero: inert,
     // as it is in BASSMIDI.
 
-[38] src/sfz.rs:1036
+[39] src/sfz.rs:1073
     // Measured too, and not implemented yet: BASSMIDI ramps the depth in
     // linearly over `*_fade` seconds after the delay, and has a third LFO for
     // the filter. Neither SF2 oscillator can carry them, so they are reported
     // only where they would change the sound.
 
-[39] src/sfz.rs:1067
+[40] src/sfz.rs:1104
     // Only lowpasses are implemented. Applying a lowpass where the file asked
     // for a highpass would be worse than applying nothing, so anything else
     // switches the filter off for the region rather than being approximated.
 
-[40] src/sfz.rs:1076
+[41] src/sfz.rs:1113
     // In SFZ `group` only labels; `off_by` is what mutes. The two together,
     // naming the same number, are the self-exclusive case that
     // `exclusive_class` already implements. `group` on its own used to switch
     // exclusion on by itself, which mutes notes the library meant to keep.
 
-[41] src/sfz.rs:1085
+[42] src/sfz.rs:1122
         // Muting a *different* group is a thing this engine cannot express,
         // so it is reported rather than approximated by self-exclusion.
 
-[42] src/sfz.rs:1139
+[43] src/sfz.rs:1176
     /// The samples an `.sfz` names, for the render log: each file once however
     /// many regions and layers name it, under the `<control>` it was written
     /// below, and a disabled region's left out, as `load` leaves it out.
 
-[43] src/sfz.rs:1192
+[44] src/sfz.rs:1229
     /// `$KEY` and `$KEYS` can both be defined. Replacing the shorter one first
     /// welds its leftover characters onto the substituted value.
 
-[44] src/sfz.rs:1200
+[45] src/sfz.rs:1237
     /// Redefinition takes effect from that point on, which is how a library
     /// re-includes one keymap per velocity layer.
 
-[45] src/sfz.rs:1220
+[46] src/sfz.rs:1257
     /// Left in place rather than blanked, so it survives into the resolved
     /// path and the loader can say which variable was never defined.

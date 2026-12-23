@@ -714,6 +714,7 @@ mod tests {
             notes_skipped: 0,
             voices_spawned: 5,
             peak_voices: 5,
+            peak_effective_voices: 5,
             stolen: 0,
             dropped: 0,
             peak_level: 0.25,

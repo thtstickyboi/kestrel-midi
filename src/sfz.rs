@@ -48,16 +48,19 @@ impl OpcodeSet {
             }
         }
     }
+    /// A value's first word: what a number, a note name or a keyword is read \[4\]
+    fn word(&self, k: &str) -> Option<&str> {
+        self.get(k)?.split_whitespace().next()
+    }
     fn f32(&self, k: &str) -> Option<f32> {
-        self.get(k).and_then(|v| v.trim().parse::<f32>().ok())
+        self.word(k).and_then(|v| v.parse::<f32>().ok())
     }
     fn i32(&self, k: &str) -> Option<i32> {
-        self.get(k)
-            .and_then(|v| v.trim().parse::<i32>().ok().or_else(|| v.trim().parse::<f32>().ok().map(|f| f as i32)))
+        self.word(k).and_then(|v| v.parse::<i32>().ok().or_else(|| v.parse::<f32>().ok().map(|f| f as i32)))
     }
     /// Note names as well as numbers: `c4`, `a#3`, `60`.
     fn key(&self, k: &str) -> Option<i32> {
-        let v = self.get(k)?.trim();
+        let v = self.word(k)?;
         if let Ok(n) = v.parse::<i32>() {
             return Some(n);
         }
@@ -99,26 +102,26 @@ struct Parser {
     root: PathBuf,
     unknown: HashMap<String, u32>,
     depth: u32,
-    /// `#define $NAME value`, longest name first. \[4\]
+    /// `#define $NAME value`, longest name first. \[5\]
     defines: Vec<(String, String)>,
     /// A failed `#include` is not logged. See `regions`.
     quiet: bool,
 }
 
 impl Parser {
-    /// Record a define, or redefine one. \[5\]
+    /// Record a define, or redefine one. \[6\]
     fn define(&mut self, name: String, value: String) {
         match self.defines.iter_mut().find(|(n, _)| *n == name) {
             Some(slot) => slot.1 = value,
             None => {
                 self.defines.push((name, value));
-                // [6]
+                // [7]
                 self.defines.sort_by_key(|d| std::cmp::Reverse(d.0.len()));
             }
         }
     }
 
-    /// Textually replace every `$NAME` that has been defined by this point. \[7\]
+    /// Textually replace every `$NAME` that has been defined by this point. \[8\]
     fn substitute(&self, line: &str) -> String {
         if self.defines.is_empty() || !line.contains('$') {
             return line.to_string();
@@ -143,7 +146,7 @@ impl Parser {
         out
     }
 
-    /// `default_path` is passed in rather than held on the parser because it \[8\]
+    /// `default_path` is passed in rather than held on the parser because it \[9\]
     fn resolve(&self, default_path: &Path, rel: &str) -> PathBuf {
         // SFZ paths use backslashes on Windows-authored libraries.
         let rel = rel.replace('\\', "/");
@@ -204,7 +207,7 @@ impl Parser {
                     continue;
                 }
             }
-            // [9]
+            // [10]
             let expanded = self.substitute(line);
             let line = expanded.trim();
             if let Some(rest) = line.strip_prefix("#include") {
@@ -243,7 +246,7 @@ impl Parser {
                 let Some(eq) = rest.find('=') else { break };
                 let key = rest[..eq].trim().to_ascii_lowercase();
                 let after = &rest[eq + 1..];
-                // [10]
+                // [11]
                 let value_end = find_value_end(after);
                 let value = after[..value_end].trim().to_string();
                 rest = &after[value_end..];
@@ -268,7 +271,7 @@ fn strip_comment(line: &str) -> &str {
     }
 }
 
-/// Find where a value ends: just before the last whitespace-separated token \[11\]
+/// Find where a value ends: just before the last whitespace-separated token \[12\]
 fn find_value_end(s: &str) -> usize {
     let bytes = s.as_bytes();
     let mut i = 0;
@@ -298,7 +301,7 @@ fn find_value_end(s: &str) -> usize {
     s.len()
 }
 
-/// Every region `path` defines, each with the `default_path` it was written \[12\]
+/// Every region `path` defines, each with the `default_path` it was written \[13\]
 fn regions(path: &Path, quiet: bool) -> Result<(Parser, Vec<(PathBuf, OpcodeSet)>)> {
     let root = path.parent().unwrap_or(Path::new(".")).to_path_buf();
 
@@ -316,7 +319,7 @@ fn regions(path: &Path, quiet: bool) -> Result<(Parser, Vec<(PathBuf, OpcodeSet)
         ops.canonicalise();
     }
 
-    // [13]
+    // [14]
     let mut default_path = PathBuf::new();
     let mut global = OpcodeSet::default();
     let mut master = OpcodeSet::default();
@@ -419,6 +422,8 @@ pub fn load(path: impl AsRef<Path>, cfg: &Config) -> Result<Bank> {
     let pool_rate = if cfg.resample_pool { cfg.sample_rate } else { 0 };
 
     let mut regions: Vec<Region> = Vec::new();
+    // Values with words after the one read (`key=82 /1/1`), and the first.
+    let mut trailing: (u32, Option<String>) = (0, None);
     let mut region_ids: Vec<u32> = Vec::new();
     // A sample that will not load fails once per *region*, and a library that
     // names one keymap from forty velocity groups has thousands of them. Warned
@@ -458,6 +463,16 @@ pub fn load(path: impl AsRef<Path>, cfg: &Config) -> Result<Bank> {
 
         for (ch, sidx) in channels.iter().enumerate() {
             note_unhandled(ops, &mut parser.unknown);
+            if ch == 0 {
+                for (k, v) in &ops.0 {
+                    // Paths and labels may hold spaces; nothing else does.
+                    let text = matches!(k.as_str(), "sample" | "default_path") || k.contains("label") || k.contains("name");
+                    if !text && v.split_whitespace().nth(1).is_some() {
+                        trailing.0 += 1;
+                        trailing.1.get_or_insert_with(|| format!("{k}={v}"));
+                    }
+                }
+            }
             let mut extra = Vec::new();
             let mut r =
                 region_from_opcodes(ops, *sidx, &samples[*sidx as usize], &mut extra);
@@ -465,7 +480,12 @@ pub fn load(path: impl AsRef<Path>, cfg: &Config) -> Result<Bank> {
                 *parser.unknown.entry(what).or_default() += 1;
             }
             if channels.len() == 2 {
-                // [14]
+                // [15]
+                if r.pan != 0.0 {
+                    let theta = (r.pan.clamp(-1.0, 1.0) as f64 + 1.0) * std::f64::consts::FRAC_PI_4;
+                    let side = std::f64::consts::SQRT_2 * if ch == 0 { theta.cos() } else { theta.sin() };
+                    r.attenuation_cb -= (200.0 * side.max(1e-6).log10()) as f32;
+                }
                 r.pan = if ch == 0 { -1.0 } else { 1.0 };
             }
             region_ids.push(regions.len() as u32);
@@ -477,11 +497,14 @@ pub fn load(path: impl AsRef<Path>, cfg: &Config) -> Result<Bank> {
         bail!("{}: every region was unusable", path.display());
     }
 
+    if let (n, Some(first)) = &trailing {
+        log::warn!("sfz: text after a value ignored {n} times, the first `{first}`: each was read from its first word, as BASSMIDI reads it");
+    }
     for (op, n) in &parser.unknown {
         match op.strip_prefix(UNIMPL_TAG) {
-            // [15]
-            Some(group) => log::warn!("sfz: {group} not implemented, {n} opcodes ignored"),
             // [16]
+            Some(group) => log::warn!("sfz: {group} not implemented, {n} opcodes ignored"),
+            // [17]
             None => log::warn!("sfz: ignored unsupported {op} ({n} times)"),
         }
     }
@@ -595,7 +618,7 @@ fn load_sample_channels(
         };
 
         let len = data.len() as u32;
-        // [17]
+        // [18]
         let declared_loop = w.loop_points.is_some();
         let (mut ls, mut le) = w.loop_points.unwrap_or((0, len.saturating_sub(1)));
         ls = (ls as f64 * ratio).round() as u32;
@@ -618,7 +641,7 @@ fn load_sample_channels(
             loop_end: le.min(len),
             declared_loop,
             rate: if pool_rate != 0 { pool_rate } else { src_rate },
-            // [18]
+            // [19]
             root_key: 60,
             unity_note: w.root_key,
             correction_cents: 0.0,
@@ -631,7 +654,7 @@ fn load_sample_channels(
     Ok(out)
 }
 
-/// Every opcode this loader reads. Anything outside it is dropped, and being \[19\]
+/// Every opcode this loader reads. Anything outside it is dropped, and being \[20\]
 const KNOWN_OPCODES: &[&str] = &[
     "sample",
     "lokey",
@@ -680,25 +703,25 @@ const KNOWN_OPCODES: &[&str] = &[
     "pitchlfo_depth",
     "pitchlfo_delay",
     "pitchlfo_fade",
-    // [20]
+    // [21]
     "fillfo_freq",
     "fillfo_delay",
     "fillfo_depth",
     "fillfo_fade",
 ];
 
-/// Opcodes recognised as deliberately unimplemented, grouped by the feature \[21\]
+/// Opcodes recognised as deliberately unimplemented, grouped by the feature \[22\]
 const UNIMPL_TAG: char = '';
 
 const UNIMPLEMENTED_GROUPS: &[(&str, &[&str])] = &[
-    // [22]
+    // [23]
     (
         "LFO controller modulation",
         &["amplfo_", "fillfo_", "pitchlfo_", "pitchlfo", "amplfo", "fillfo", "lfo"],
     ),
-    // [23]
-    ("effects", &["reverb_", "chorus_", "delay_", "send_effect", "send", "effect"]),
     // [24]
+    ("effects", &["reverb_", "chorus_", "delay_", "send_effect", "send", "effect"]),
+    // [25]
     (
         "envelope veltrack",
         &[
@@ -713,14 +736,14 @@ const UNIMPLEMENTED_GROUPS: &[(&str, &[&str])] = &[
             "gain_veltrack",
         ],
     ),
-    // [25]
-    ("voice masking", &["note_selfmask", "note_polyphony", "polyphony"]),
     // [26]
+    ("voice masking", &["note_selfmask", "note_polyphony", "polyphony"]),
+    // [27]
     ("crossfade curve", &["xf_velcurve", "xf_keycurve", "xf_cccurve"]),
     ("CC labelling", &["set_cc", "label_cc", "label_key"]),
 ];
 
-/// Controller ranges: `loccN`/`hiccN`, which gate a region on a controller's \[27\]
+/// Controller ranges: `loccN`/`hiccN`, which gate a region on a controller's \[28\]
 const SILENT_CC_RANGES: &[&str] =
     &["locc", "hicc", "xfin_locc", "xfin_hicc", "xfout_locc", "xfout_hicc"];
 
@@ -758,7 +781,7 @@ fn region_from_opcodes(
         ..Default::default()
     };
 
-    // [28]
+    // [29]
     if let Some(k) = ops.key("lokey") {
         r.key_lo = k.clamp(0, 127) as u8;
     }
@@ -767,8 +790,8 @@ fn region_from_opcodes(
     }
     if let Some(k) = ops.key("pitch_keycenter") {
         r.root_key_override = k.clamp(0, 127) as i16;
-    } else if ops.get("pitch_keycenter").is_some_and(|v| v.trim().eq_ignore_ascii_case("sample")) {
-        // [29]
+    } else if ops.word("pitch_keycenter").is_some_and(|v| v.eq_ignore_ascii_case("sample")) {
+        // [30]
         r.root_key_override = info.unity_note.map_or(info.root_key as i16, i16::from);
     }
     if r.root_key_override < 0 {
@@ -800,8 +823,8 @@ fn region_from_opcodes(
         r.amp_veltrack = v.clamp(-100.0, 100.0);
     }
 
-    // [30]
-    r.loop_mode = match ops.get("loop_mode").unwrap_or("") {
+    // [31]
+    r.loop_mode = match ops.word("loop_mode").unwrap_or("") {
         "loop_continuous" => LoopMode::Continuous,
         "loop_sustain" => LoopMode::UntilRelease,
         "one_shot" => LoopMode::NoLoop,
@@ -814,14 +837,14 @@ fn region_from_opcodes(
                 LoopMode::NoLoop
             }
         }
-        // [31]
+        // [32]
         other => {
             unhandled.push(format!("loop_mode={other} (unknown, treated as no_loop)"));
             LoopMode::NoLoop
         }
     };
 
-    // [32]
+    // [33]
     if let Some(v) = ops.i32("xfin_lovel") {
         r.xfin_lo = v.clamp(0, 127) as u8;
     }
@@ -834,7 +857,7 @@ fn region_from_opcodes(
     if let Some(v) = ops.i32("xfout_hivel") {
         r.xfout_hi = v.clamp(0, 127) as u8;
     }
-    // [33]
+    // [34]
     if r.xfin_hi < r.xfin_lo {
         unhandled.push("xfin_hivel < xfin_lovel (ignored)".to_string());
         r.xfin_lo = 0;
@@ -846,7 +869,7 @@ fn region_from_opcodes(
         r.xfout_hi = 127;
     }
 
-    // [34]
+    // [35]
     if let Some(v) = ops.f32("lorand") {
         r.rand_lo = v.clamp(0.0, 1.0);
     }
@@ -858,7 +881,7 @@ fn region_from_opcodes(
             "lorand={} > hirand={} (empty range, ignored)",
             r.rand_lo, r.rand_hi
         ));
-        // [35]
+        // [36]
         r.rand_lo = 0.0;
         r.rand_hi = 1.0;
     }
@@ -866,7 +889,7 @@ fn region_from_opcodes(
     if let Some(o) = ops.i32("offset") {
         r.addr_start = o.max(0);
     }
-    // [36]
+    // [37]
     let to_source = |resampled: u32| {
         if info.resample_ratio > 0.0 {
             (resampled as f32 / info.resample_ratio).round() as i32
@@ -886,7 +909,7 @@ fn region_from_opcodes(
         r.addr_loop_end = le - to_source(info.loop_end);
     }
 
-    // [37]
+    // [38]
     if let Some(d) = ops.f32("amplfo_depth") {
         r.mod_lfo_to_volume = -10.0 * d;
         r.mod_lfo_hz = ops.f32("amplfo_freq").unwrap_or(0.0).max(0.0);
@@ -897,7 +920,7 @@ fn region_from_opcodes(
         r.vib_lfo_hz = ops.f32("pitchlfo_freq").unwrap_or(0.0).max(0.0);
         r.vib_lfo_delay = ops.f32("pitchlfo_delay").unwrap_or(0.0).max(0.0);
     }
-    // [38]
+    // [39]
     if ops.f32("fillfo_depth").is_some_and(|d| d != 0.0) {
         unhandled.push("fillfo_depth (the filter LFO is not implemented)".to_string());
     }
@@ -925,20 +948,20 @@ fn region_from_opcodes(
     if let Some(vt) = ops.f32("fil_veltrack") {
         r.filter_veltrack_cents = vt.clamp(-9600.0, 9600.0);
     }
-    // [39]
-    if let Some(kind) = ops.get("fil_type") {
+    // [40]
+    if let Some(kind) = ops.word("fil_type") {
         if !kind.starts_with("lpf") {
             r.filter_fc_cents = 13500.0;
             r.filter_veltrack_cents = 0.0;
         }
     }
-    // [40]
+    // [41]
     let group_id = ops.i32("group").unwrap_or(0).clamp(0, 255);
     match ops.i32("off_by") {
         Some(off) if off.clamp(0, 255) == group_id && group_id > 0 => {
             r.exclusive_class = group_id as u8;
         }
-        // [41]
+        // [42]
         Some(_) => unhandled.push("off_by (cross-group, not implemented)".to_string()),
         None => {}
     }
@@ -991,7 +1014,7 @@ mod tests {
         }
     }
 
-    /// The samples an `.sfz` names, for the render log: each file once however \[42\]
+    /// The samples an `.sfz` names, for the render log: each file once however \[43\]
     #[test]
     fn sample_files_lists_each_named_sample_once() {
         let dir = std::env::temp_dir().join(format!("kestrel_sfz_sample_files_{}", std::process::id()));
@@ -1042,14 +1065,14 @@ mod tests {
         assert_eq!(out, ["sample=WYV-64-64.wav"]);
     }
 
-    /// `$KEY` and `$KEYS` can both be defined. Replacing the shorter one first \[43\]
+    /// `$KEY` and `$KEYS` can both be defined. Replacing the shorter one first \[44\]
     #[test]
     fn longest_name_wins() {
         let out = expand(&["#define $KEY a", "#define $KEYS b", "sample=$KEYS/$KEY.wav"]);
         assert_eq!(out, ["sample=b/a.wav"]);
     }
 
-    /// Redefinition takes effect from that point on, which is how a library \[44\]
+    /// Redefinition takes effect from that point on, which is how a library \[45\]
     #[test]
     fn redefinition_applies_from_that_point() {
         let out = expand(&["#define $L 1", "a=$L", "#define $L 2", "b=$L"]);
@@ -1068,7 +1091,7 @@ mod tests {
         assert_eq!(out, ["sample=root/v1/s.wav"]);
     }
 
-    /// Left in place rather than blanked, so it survives into the resolved \[45\]
+    /// Left in place rather than blanked, so it survives into the resolved \[46\]
     #[test]
     fn an_undefined_name_survives_for_the_report() {
         let out = expand(&["#define $A a", "sample=$A-$NOPE.wav"]);

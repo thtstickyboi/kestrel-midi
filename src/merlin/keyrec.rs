@@ -60,8 +60,14 @@ pub struct Channels {
     porta_on: [bool; CHANNELS],
     porta_note: [u8; CHANNELS],
     cc_mod: [u8; CHANNELS],
+    lsb_mod: [u8; CHANNELS],
+    cc_vib_rate: [u8; CHANNELS],
     cc_vib_depth: [u8; CHANNELS],
     cc_tremolo: [u8; CHANNELS],
+    /// Whether the channel LFOs are followed (`Config::merlin_km_lfo`, with the \[4\]
+    lfo_followed: bool,
+    /// Whether glides are followed (`Config::merlin_km_porta`), so a note \[5\]
+    porta_followed: bool,
     /// What a note asked for that is not built yet, [`unsupported`] bits.
     pub flags: u32,
 }
@@ -103,8 +109,12 @@ impl Channels {
             porta_on: [false; CHANNELS],
             porta_note: [0; CHANNELS],
             cc_mod: [0; CHANNELS],
+            lsb_mod: [0; CHANNELS],
+            cc_vib_rate: [64; CHANNELS],
             cc_vib_depth: [64; CHANNELS],
             cc_tremolo: [0; CHANNELS],
+            lfo_followed: cfg.merlin_km_lfo && cfg.merlin_km_warp && cfg.merlin_km_gain,
+            porta_followed: cfg.merlin_km_porta,
             flags: 0,
         };
         if cfg.phase.active() || bank.uses_rand {
@@ -160,6 +170,7 @@ impl Channels {
         self.cc_expression[c] = 127;
         self.lsb_expression[c] = 0;
         self.cc_mod[c] = 0;
+        self.lsb_mod[c] = 0;
         self.cc_soft[c] = 0;
         self.refresh_bend(c);
         self.refresh_gain(c);
@@ -172,7 +183,12 @@ impl Channels {
                 let c = ch as usize;
                 match num {
                     0 => self.bank_msb[c] = val,
-                    1 => self.cc_mod[c] = val,
+                    1 => {
+                        self.cc_mod[c] = val;
+                        self.lsb_mod[c] = 0;
+                    }
+                    33 => self.lsb_mod[c] = val,
+                    76 => self.cc_vib_rate[c] = val,
                     5 => {}
                     6 if self.rpn_sel[c] == 0 => {
                         self.bend_range[c] = val as f64;
@@ -277,23 +293,44 @@ impl Channels {
         }
     }
 
-    /// The channel as a note struck now takes it, and whatever it asks for \[4\]
+    /// The channel as a note struck now takes it, and whatever it asks for \[6\]
     pub fn strike(&mut self, ch: u8) -> Strike {
         let c = ch as usize;
-        if self.porta_on[c] || self.porta_note[c] != 0 {
+        if !self.porta_followed && (self.porta_on[c] || self.porta_note[c] != 0) {
             self.flags |= unsupported::PORTA;
         }
-        if self.cc_mod[c] != 0 || self.cc_tremolo[c] != 0 {
+        if !self.lfo_followed && (self.cc_mod[c] != 0 || self.lsb_mod[c] != 0 || self.cc_tremolo[c] != 0) {
             self.flags |= unsupported::MOD;
         }
         // A CC84 is spent by the note it names a source for.
         self.porta_note[c] = 0;
-        Strike { preset: self.preset[c], gain: self.gain[c], bend: self.bend_raw[c], sound: self.cc_sound[c] }
+        Strike { preset: self.preset[c], gain: self.gain[c], bend: self.bend_raw[c], sound: self.cc_sound[c], glide: 0 }
+    }
+
+    /// What CC74 and CC71 add to every filter on the channel, as \[7\]
+    pub fn filter_offset(&self, ch: u8) -> [f32; 2] {
+        let s = self.cc_sound[ch as usize];
+        let m = crate::bank::ParamMod::from_controllers(s[0], s[1], s[2], s[3], s[4]);
+        [m.cutoff_cents, m.q_cb]
+    }
+
+    /// The channel's LFOs as `Driver::apply_modulation` reads them: vibrato \[8\]
+    pub fn lfo(&self, ch: u8) -> (f64, f64, f64) {
+        let c = ch as usize;
+        let vib = (self.cc_mod[c] as f64 * 128.0 + self.lsb_mod[c] as f64) / 16383.0 * (self.cc_vib_depth[c] as f64 / 64.0) * 50.0;
+        let trem = self.cc_tremolo[c] as f64 / 127.0 * 0.25;
+        let rate = 5.0 * (2.0f64).powf((self.cc_vib_rate[c] as f64 - 64.0) / 32.0);
+        (vib, trem, rate)
     }
 
     /// `fixed::bend_factor` of the channel's pitch now, `BEND_ONE` at rest.
     pub fn bend(&self, ch: u8) -> u32 {
         self.bend_raw[ch as usize]
+    }
+
+    /// CC71-75 now, raw.
+    pub fn sound(&self, ch: u8) -> [u8; 5] {
+        self.cc_sound[ch as usize]
     }
 
     /// The channel's gain now, which a release tail is fired at.
@@ -311,12 +348,14 @@ pub struct Strike {
     pub bend: u32,
     /// CC71-75 as they stand, raw.
     pub sound: [u8; 5],
+    /// Its portamento, `keyparse::glide_pack`'s, 0 for none: not the \[9\]
+    pub glide: u16,
 }
 
 /// CC71-75 at rest: the bank's own params.
 const SOUND_REST: [u8; 5] = [64; 5];
 
-/// One layer of a note, as key-major files it: the command with the \[5\]
+/// One layer of a note, as key-major files it: the command with the \[10\]
 #[derive(Clone, Copy)]
 pub struct Layer {
     pub cmd: SpawnCmd,
@@ -329,12 +368,16 @@ pub struct Layer {
     pub base: [f32; 2],
     /// The right half of a stereo sample, `cmd.smp_base` for a mono layer.
     pub smp_base_r: u32,
+    /// The layer's filter with no sound controller on it, which CC74 and \[11\]
+    pub rest_filter: [f32; 3],
+    /// Its attack and decay as CC73 and CC75 moved them under it \[12\]
+    pub env: crate::merlin::kernel::EnvSched,
 }
 
-/// A gain this far under the other side is the rounding of a hard pan: a \[6\]
+/// A gain this far under the other side is the rounding of a hard pan: a \[13\]
 const HARD_PAN: f32 = 1e-6;
 
-/// The two halves of a stereo sample as one layer, wherever a note has them. \[7\]
+/// The two halves of a stereo sample as one layer, wherever a note has them. \[14\]
 pub fn merge_stereo(out: &mut Vec<Layer>) {
     let hard = |g: [f32; 2]| g[1].abs() <= g[0].abs() * HARD_PAN && g[0] != 0.0;
     let same = |a: &Layer, b: &Layer| {
@@ -375,6 +418,7 @@ pub struct Layers<'a> {
     prev: Vec<PreviewLayer>,
     /// Params tables by the raw CC71-75 values they were built from.
     variants: rustc_hash::FxHashMap<[u8; 5], Variant>,
+    glide: crate::porta::Glide,
 }
 
 /// Merlin's bend grid, `BucketPass::quantise_bend` without its memo.
@@ -389,10 +433,10 @@ fn quantise_bend(cfg: &Config, raw: u32) -> u32 {
 
 impl<'a> Layers<'a> {
     pub fn new(bank: &'a Bank, cfg: &'a Config) -> Self {
-        Self { bank, cfg, memo: PreviewMemo::new(bank, cfg.max_layers as usize), prev: Vec::new(), variants: Default::default() }
+        Self { bank, cfg, memo: PreviewMemo::new(bank, cfg.max_layers as usize), prev: Vec::new(), variants: Default::default(), glide: crate::porta::Glide::new(cfg) }
     }
 
-    /// The params row `base` reads under `sound`, and its modulation envelope \[8\]
+    /// The params row `base` reads under `sound`, and its modulation envelope \[15\]
     fn params_of(&mut self, sound: [u8; 5], base: usize) -> Option<(RegionParams, Option<ModEnvParams>)> {
         let (bank, cfg) = (self.bank, self.cfg);
         let (p, m) = if sound == SOUND_REST {
@@ -406,6 +450,35 @@ impl<'a> Layers<'a> {
         };
         let menv = if cfg.mod_env_enabled && p.flags & crate::bank::RP_MOD_ENV != 0 { m } else { None };
         Some((p, menv))
+    }
+
+    /// Layer `l`'s attack and decay as `changes` move them \[16\]
+    pub fn schedule(&mut self, l: &Layer, sound: [u8; 5], delay: u64, changes: &[(u64, u8, u8)]) -> crate::merlin::kernel::EnvSched {
+        let mut s = crate::merlin::kernel::EnvSched::default();
+        let tile = self.cfg.gate_frames.max(1) as u64;
+        let (mut rate, mut end, mut coef) = (l.params.attack_rate, l.params.attack_end, l.params.decay_coef);
+        for &(rel, a, d) in changes {
+            if s.n == 4 {
+                break;
+            }
+            let at = rel.saturating_sub(delay).div_ceil(tile) * tile;
+            let mut snd = sound;
+            snd[2] = a;
+            snd[4] = d;
+            let Some((v, _)) = self.params_of(snd, l.cmd.params as usize) else { continue };
+            if (v.attack_rate, v.attack_end, v.decay_coef) == (rate, end, coef) {
+                continue;
+            }
+            // Settled before it lands: it moves nothing, and nor do the rest.
+            if crate::merlin::kernel::env_sched(&l.params, &s, self.cfg, at as usize + 1).1.is_some() {
+                break;
+            }
+            let i = s.n as usize;
+            (s.at[i], s.rate[i], s.end[i], s.coef[i]) = (at as u32, v.attack_rate, v.attack_end, v.decay_coef);
+            s.n += 1;
+            (rate, end, coef) = (v.attack_rate, v.attack_end, v.decay_coef);
+        }
+        s
     }
 
     /// The layers of `n`, into `out`.
@@ -425,10 +498,28 @@ impl<'a> Layers<'a> {
                 cmd.step_lo = step.lo();
                 cmd.step_hi = step.hi();
             }
+            // [17]
+            if n.glide != 0 {
+                let (semitones, cc5) = crate::merlin::keyparse::glide_unpack(n.glide);
+                let (fl, sl) = self.glide.spawn(semitones, cc5, 0);
+                cmd.flags |= fl;
+                cmd.note_id_hi |= sl;
+            }
             let base = [cmd.gain_l, cmd.gain_r];
             cmd.gain_l *= n.gain_on[0];
             cmd.gain_r *= n.gain_on[1];
-            let Some((params, menv)) = self.params_of(n.sound, cmd.params as usize) else { continue };
+            let Some((mut params, menv)) = self.params_of(n.sound, cmd.params as usize) else { continue };
+            // [18]
+            if self.cfg.merlin_km_release && n.release_cc != n.sound[1] {
+                let mut s = n.sound;
+                s[1] = n.release_cc;
+                if let Some((off, _)) = self.params_of(s, cmd.params as usize) {
+                    params.release_coef = off.release_coef;
+                    params.flags = (params.flags & !crate::bank::RP_SHORT_RELEASE) | (off.flags & crate::bank::RP_SHORT_RELEASE);
+                }
+            }
+            let r = &self.bank.regions[p.region as usize];
+            let rest_filter = [r.filter_fc_cents + r.filter_veltrack_cents * (n.vel as f32 / 127.0), r.filter_q_cb, r.mod_env_to_filter.min(0.0)];
             out.push(Layer {
                 cmd,
                 params,
@@ -438,6 +529,8 @@ impl<'a> Layers<'a> {
                 gain_end: [base[0] * n.gain_off[0], base[1] * n.gain_off[1]],
                 base,
                 smp_base_r: cmd.smp_base,
+                rest_filter,
+                env: Default::default(),
             });
         }
         self.prev = prev;

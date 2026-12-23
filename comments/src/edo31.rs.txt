@@ -43,52 +43,54 @@
 //!   well, and they are the same bytes, so they are read twice and say it
 //!   twice; a file that lacks them still plays in tune.
 //!
-//! **It is for files that say so**: a key over 127 is how a file says it, and
-//! `midi::uses_extended_keys` looks for one. The render does not turn this on
-//! by itself.
+//! **It is for files that say so**: a key over 127 together with a
+//! scale/octave tuning message is how a file says it, and
+//! `midi::scan_extended_keys` looks for both. A key over 127 alone is not
+//! enough (one file has millions and is no template file): it is played cut
+//! to seven bits, as BASSMIDI plays it.
 
-[2] src/edo31.rs:45
+[2] src/edo31.rs:47
 /// The first channel of the triplet that channel `c` of a port is in, counted
 /// from 0 within the port. `None` for channel 10, which is in none.
 
-[3] src/edo31.rs:66
+[3] src/edo31.rs:68
 /// The channel and key a note-on or note-off on `ch` with the extended key
 /// `key` plays as. `ch` is across every port, and the triplets repeat on each.
 
-[4] src/edo31.rs:80
+[4] src/edo31.rs:82
 /// The three channels a channel-wide message on `ch` is sent on, or `None` for
 /// the drum channel, whose messages go as they are.
 
-[5] src/edo31.rs:88
+[5] src/edo31.rs:90
 /// The three scale/octave messages, from the byte after the `F0`, as the
 /// template writes them and as the player sends them: lane 0, 1 and 2, each
 /// naming the channels of that lane across the five triplets. The offsets in
 /// them are `1200 * step / 31 - 100 * key offset` cents cut down to the
 /// message's 14 bits, which `the_tuning_is_what_the_step_table_says` checks.
 
-[6] src/edo31.rs:113
+[6] src/edo31.rs:115
     /// The table and the rules of the account this was written from, spelled
     /// out a second way: one row a step, with the channel numbers as a person
     /// counts them, from 1.
 
-[7] src/edo31.rs:128
+[7] src/edo31.rs:130
         // Source channel 1 (index 0), key 155 = octave 5, step 0: middle C on
         // the first lane's channel.
 
-[8] src/edo31.rs:131
+[8] src/edo31.rs:133
         // Source channel 2 plays the same step two octaves up, on the same
         // channels; source channel 3, four up.
 
-[9] src/edo31.rs:175
+[9] src/edo31.rs:177
         // Mapping is a function of the source alone, so a note-off lands where
         // its note-on did; and two source notes that share an output channel
         // and key are the same note to a synth.
 
-[10] src/edo31.rs:181
+[10] src/edo31.rs:183
         // Source (ch 1, key n) and (ch 0, key n + 62) are one pitch, 24 keys
         // up, on one channel.
 
-[11] src/edo31.rs:188
+[11] src/edo31.rs:190
     /// The offsets in the three messages are what the step table asks for:
     /// where step `s` of the 31-step scale is, less where the key it is played
     /// on is, in cents, cut down to the message's 14 bits. **Cut, not rounded**:

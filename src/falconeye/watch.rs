@@ -20,6 +20,33 @@ pub const SILENT_SECS: u64 = 30;
 /// Lines of the render log a report quotes.
 const TAIL_LINES: usize = 60;
 
+/// The optional third field advances on real work inside Merlin's first block.
+#[derive(Default)]
+struct Position {
+    blocks: u64,
+    merlin: Option<u64>,
+}
+
+impl Position {
+    fn update(&mut self, mut words: std::str::SplitWhitespace<'_>) -> bool {
+        let blocks = words.next().and_then(|w| w.parse().ok()).unwrap_or(self.blocks);
+        let merlin = words.next().and_then(|w| w.parse().ok());
+        let moved = blocks != self.blocks || merlin != self.merlin;
+        *self = Self { blocks, merlin };
+        moved
+    }
+
+    fn activity(&self) -> &'static str {
+        match self.merlin.map(|v| v & 7) {
+            None => "block",
+            Some(1) => "Merlin pre-pass progress",
+            Some(2) => "Merlin key progress",
+            Some(3) => "Merlin mastering progress",
+            _ => "Merlin setup progress",
+        }
+    }
+}
+
 enum Msg {
     Line(String),
     Eof,
@@ -47,7 +74,7 @@ pub fn run(log: &Path, pid: u32, subject: &str) -> Result<()> {
     });
 
     let mut rendering = false;
-    let mut blocks = 0u64;
+    let mut pos = Position::default();
     let mut last_beat = Instant::now();
     let mut last_progress = Instant::now();
     let mut hang_reported = false;
@@ -64,16 +91,15 @@ pub fn run(log: &Path, pid: u32, subject: &str) -> Result<()> {
                         last_beat = Instant::now();
                         silence_reported = false;
                         rendering = words.next() == Some("1");
-                        let b: u64 = words.next().and_then(|w| w.parse().ok()).unwrap_or(blocks);
-                        if b != blocks || !rendering {
+                        let moved = pos.update(words);
+                        if moved || !rendering {
                             if hang_reported {
                                 append(log, &format!(
-                                    "progress resumed after {:.0} s without a block",
+                                    "progress resumed after {:.0} s without progress",
                                     last_progress.elapsed().as_secs_f64()
                                 ));
                                 hang_reported = false;
                             }
-                            blocks = b;
                             last_progress = Instant::now();
                         }
                     }
@@ -107,12 +133,15 @@ pub fn run(log: &Path, pid: u32, subject: &str) -> Result<()> {
         let stuck = rendering && !hang_reported && last_progress.elapsed() >= Duration::from_secs(HANG_SECS);
         let silent = !silence_reported && last_beat.elapsed() >= Duration::from_secs(SILENT_SECS);
         if stuck || silent {
-            let what = if stuck {
+            let what = if stuck && pos.merlin.is_some() {
+                format!("has shown no {} for {} s ({} audio blocks written)",
+                    pos.activity(), last_progress.elapsed().as_secs(), pos.blocks)
+            } else if stuck {
                 format!(
                     "is still running, but has finished no block for {} s (block {} was the last). \
                      The render thread is most likely waiting on the GPU",
                     last_progress.elapsed().as_secs(),
-                    blocks
+                    pos.blocks
                 )
             } else {
                 format!(
@@ -131,7 +160,7 @@ pub fn run(log: &Path, pid: u32, subject: &str) -> Result<()> {
             let report = write_report(log, subject, "HANG", &what, started, hang_dump.as_deref());
             append(log, &format!(
                 "{}; {}",
-                if stuck { format!("no block for {HANG_SECS} s") } else { format!("no heartbeat for {SILENT_SECS} s") },
+                if stuck { format!("no {} for {HANG_SECS} s", pos.activity()) } else { format!("no heartbeat for {SILENT_SECS} s") },
                 reported(&report)
             ));
             hang_reported |= stuck;
@@ -431,6 +460,28 @@ pub(crate) fn gpu_now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_work_restarts_the_timeout_without_a_block() {
+        let mut pos = Position::default();
+        let mut last = 0;
+        for second in 1..=90 {
+            let beat = format!("0 {}", (second / 3 + 1) * 8 + 2);
+            if pos.update(beat.split_whitespace()) {
+                last = second;
+            }
+            assert!(second - last < HANG_SECS);
+        }
+        assert_eq!(pos.activity(), "Merlin key progress");
+        assert!(!pos.update("0 250".split_whitespace()));
+        assert_eq!(150 - last, HANG_SECS);
+        assert!(pos.update("1 259".split_whitespace()));
+        assert_eq!(pos.activity(), "Merlin mastering progress");
+        assert!(pos.update("2 259".split_whitespace()));
+        assert!(pos.update("0".split_whitespace()));
+        assert!(!pos.update("0".split_whitespace()));
+        assert_eq!(pos.activity(), "block");
+    }
 
     #[test]
     fn the_midi_name_is_read_back_from_the_log_name() {

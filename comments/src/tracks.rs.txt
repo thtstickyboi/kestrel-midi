@@ -24,51 +24,52 @@
 //! to finish by one thread, so the scan comes out the same whatever the
 //! thread count, and only the time differs.
 
-[2] src/tracks.rs:32
+[2] src/tracks.rs:33
     /// The track's first FF 03 name, at most 255 bytes of it. Bytes, not a
     /// string: black MIDI names are as often Shift-JIS as UTF-8, and the file
     /// does not say which. `display_name` decides.
 
-[3] src/tracks.rs:36
+[3] src/tracks.rs:37
     /// Note-ons at each velocity. `[0]` is always zero, a velocity-0 note-on
     /// being a note-off.
 
-[4] src/tracks.rs:41
+[4] src/tracks.rs:42
     /// Tick of the last note event after the first note-on, note-on or
     /// note-off, which is where the track's last sound starts to decay.
 
-[5] src/tracks.rs:44
+[5] src/tracks.rs:45
     /// MIDI channels a note-on used, one bit per channel of its port. The port
-    /// itself is dropped: a per-track render ignores ports.
+    /// itself is dropped: a per-track render ignores ports, unless it hears
+    /// other tracks' controllers (`parts`).
 
-[6] src/tracks.rs:47
+[6] src/tracks.rs:51
     /// Controllers, program changes, pitch bends and the SysEx messages that
     /// change a channel's part type: what a track without notes can still do
     /// to the tracks that have them.
 
-[7] src/tracks.rs:53
+[7] src/tracks.rs:57
     /// Tick of the track's last event other than a tempo change, its
     /// end-of-track included. Tempo changes are left out because a render
     /// consumes them without looking at the block they land in, so a trailing
     /// one does not keep a render's stream open.
 
-[8] src/tracks.rs:67
+[8] src/tracks.rs:71
     /// Controllers, programs, bends or part SysEx and no notes: applied to
     /// every track, or ignored, as the user chooses.
 
-[9] src/tracks.rs:70
+[9] src/tracks.rs:74
     /// Neither. Names, text, tempo -- and tempo reaches every track through
     /// the tempo map whether the track is rendered or not.
 
-[10] src/tracks.rs:80
+[10] src/tracks.rs:84
     /// Note-ons `--min-velocity min` keeps: velocity `min` and up, as the
     /// driver's `vel < min_velocity` skip leaves them.
 
-[11] src/tracks.rs:103
+[11] src/tracks.rs:107
     /// The name for display, trimmed of the padding and control bytes
     /// exporters leave. See `decode_name`.
 
-[12] src/tracks.rs:112
+[12] src/tracks.rs:116
 /// A track name's bytes as text: UTF-8 when they are valid UTF-8, which
 /// plain ASCII always is, and otherwise Shift-JIS, which is what Japanese
 /// sequencers wrote and what black MIDI is full of (decided with the user
@@ -78,73 +79,84 @@
 /// UTF-8 first because it is strict: Japanese text in Shift-JIS is almost
 /// never valid UTF-8, while plenty of UTF-8 happens to be valid Shift-JIS.
 
-[13] src/tracks.rs:137
+[13] src/tracks.rs:141
     /// Every FF 51 in the file as (tick, microseconds per quarter note), in
     /// the order the merged stream plays them: by tick, then by track, then by
     /// position within the track. Replayed into a `TempoClock` it times any
     /// track exactly as a normal render of the whole file would.
 
-[14] src/tracks.rs:149
+[14] src/tracks.rs:153
     /// Their controllers, programs, bends and part SysEx reach the track as
     /// they would in a render of the whole file. The default: a setup track
     /// is usually there to set up everything else.
 
-[15] src/tracks.rs:158
+[15] src/tracks.rs:160
+    /// Every track's, setup track or not, that go to a channel the track plays
+    /// on, in the order the whole file has them: a fade, a duck or a CC120 one
+    /// track sends reaches every track on its channel, as in a render of the
+    /// whole file. Ports are kept apart, where the other two fold them onto
+    /// port A.
+
+[16] src/tracks.rs:185
+    /// With the rest of each channel's triplet, which is where the 31-EDO
+    /// template puts a channel's notes and what a message to it reaches.
+
+[17] src/tracks.rs:196
 /// One track of a file rendered on its own, and whether the setup tracks
 /// reach it. `session::Job::track`.
 
-[16] src/tracks.rs:167
+[18] src/tracks.rs:205
 /// Which tracks a stems render takes, as `--tracks` spells them: `all`, or
 /// track numbers from 1 and ranges, `1-40,57,90-`, where a range with no end
 /// runs to the last track.
 
-[17] src/tracks.rs:214
+[19] src/tracks.rs:252
     /// The tracks this names in `scan`, in order and once each, split into
     /// the ones with notes to render and the ones named that have none.
     /// A number past the last track is refused; `all` never names a track
     /// without notes.
 
-[18] src/tracks.rs:245
+[20] src/tracks.rs:283
 /// A per-track render: one file per track, all in a folder named after the
 /// MIDI, with `Job::out` the directory that folder goes in -- or, merged, every
 /// track summed into the one file `Job::out` names. `session::Job::stems`.
 
-[19] src/tracks.rs:254
+[21] src/tracks.rs:292
     /// The container every stem is written in: `wav`, `flac`, `opus`, ...
     /// Unused when merging, where `Job::out` says.
 
-[20] src/tracks.rs:257
+[22] src/tracks.rs:295
     /// One file, every track rendered alone and then summed, limited and
     /// encoded once; see `crate::mix`.
 
-[21] src/tracks.rs:260
+[23] src/tracks.rs:298
     /// The file's scan, when the caller has made one already -- the guided
     /// renderer has, at its tracks step -- so a file of 55,000 tracks is not
     /// read twice. Used only if it is of `Job::midi`; `None` scans.
 
-[22] src/tracks.rs:264
+[24] src/tracks.rs:302
     /// Checkpoints: where, how often, and what to continue from; see
     /// `crate::resume`. `None` writes none, which is what a caller that has not
     /// asked for them gets.
 
-[23] src/tracks.rs:270
+[25] src/tracks.rs:308
 /// Default and ceiling for `Stems::jobs`, decided with the user 2026-09-23:
 /// eight at once unless asked, and never more than the cores less two, so the
 /// machine keeps something for itself. Fourteen on the sixteen-thread machine
 /// this was decided on.
 
-[24] src/tracks.rs:285
+[26] src/tracks.rs:323
 /// Seconds each track of a per-track render runs: to where the file ends and
 /// a second of tail, or to `seconds` when that comes first.
 
-[25] src/tracks.rs:292
+[27] src/tracks.rs:330
 /// Bytes a per-track render writes as `files` files of `secs` each in the
 /// container `ext`, and whether that is their size or only a bound on it. A
 /// WAV's size is known to within its release tail; the encoded formats are
 /// bounded by their presets' rates, and silence costs them almost nothing --
 /// ffmpeg writes 24-bit FLAC, and a silent minute of it is a few kilobytes.
 
-[26] src/tracks.rs:310
+[28] src/tracks.rs:348
 /// The per-block candidate cap each track of a per-track render gets, from
 /// its own config once its voices are settled: 64 candidates a pool slot,
 /// at least 2^16 and at most a 256th of `max_block_candidates`.
@@ -161,28 +173,28 @@
 /// `--track` and `--tracks` both use it, so a stem is still exactly its track
 /// rendered alone at the same voices.
 
-[27] src/tracks.rs:331
+[29] src/tracks.rs:369
 /// Each stem's share of a voice total, split evenly, as decided with the user
 /// 2026-09-22 (a split by note count was "too complex"). At least one voice.
 
-[28] src/tracks.rs:337
+[30] src/tracks.rs:375
 /// The guided renderer's default voice total for a per-track render, set by
 /// the user 2026-09-24. A normal render's default, 1,048,576, shared between
 /// thousands of tracks is a few hundred voices each; this is what rendered the
 /// whole of the largest file tested.
 
-[29] src/tracks.rs:343
+[31] src/tracks.rs:381
 /// The most voices a per-track render may be given in all, set by the user
 /// 2026-09-24: "it's 2B when users enter a higher number manually and if the
 /// -1 computation exceeds 2B". A larger total, typed or given to `--tracks`,
 /// is held to this, and so is the guided renderer's `-1`.
 
-[30] src/tracks.rs:356
+[32] src/tracks.rs:394
 /// The most voices one track holds on an adapter that binds `binding_bytes`
 /// of one buffer, alone on the device. A per-track render holds any track's
 /// share to this, with a warning.
 
-[31] src/tracks.rs:363
+[33] src/tracks.rs:401
 /// The most voices a per-track render of `tracks` tracks can be given with as
 /// many of them on the device at once as a batch holds (up to 256), and no
 /// more than `MAX_TOTAL_VOICES`: the guided renderer's device max, and the
@@ -192,16 +204,16 @@
 /// Held down by the one-binding limit only. Video memory can hold fewer at
 /// once again, which the render also does rather than refuse.
 
-[32] src/tracks.rs:374
+[34] src/tracks.rs:412
     // A soundfont whose params table is too big to copy once a lane holds
     // fewer lanes at any voice count.
 
-[33] src/tracks.rs:381
+[35] src/tracks.rs:419
 /// How many of `tracks` tracks share the device at a time when they are given
 /// `total` voices in all, as far as the one-binding limit decides; 0 when not
 /// even one track's share fits. The stems runner decides the same way.
 
-[34] src/tracks.rs:389
+[36] src/tracks.rs:427
 /// The file a stem is written to, inside the folder: the track number padded
 /// to as many digits as the file's track count needs, then the track's name
 /// when it has one, `003 Piano.flac`, so the folder sorts in track order.
@@ -211,91 +223,108 @@
 /// stems could collide), and it is cut at 80 characters. The number alone is
 /// unique, so nothing done to the name can make two stems share a file.
 
-[35] src/tracks.rs:427
+[37] src/tracks.rs:475
     /// Tick of the file's last event on any track, tempo changes aside; see
     /// `TrackInfo::end_tick`.
 
-[36] src/tracks.rs:433
+[38] src/tracks.rs:481
     /// What a render of `track` alone reads: that track, the setup tracks
     /// when they apply, and the whole file's tempo map. Refused for a track
     /// that is not there or has no notes, which would render nothing.
 
-[37] src/tracks.rs:440
+[39] src/tracks.rs:493
     /// `selection` for each of `tracks`. The setup tracks and the end are the
     /// same for every one, and working them out again for each made setting
     /// up a per-track render quadratic in the track count: about three minutes
     /// before the largest file tested began to render (2026-09-23).
+    ///
+    /// `SetupTracks::Channel` reads the file again here, the tracks that carry
+    /// controllers only, and holds what they send in memory.
 
-[38] src/tracks.rs:486
+[40] src/tracks.rs:519
+    /// For each of `parts`, everything the file's tracks send to those
+    /// channels, in the merged stream's order. One list for each different set
+    /// of channels, however many tracks play it.
+
+[41] src/tracks.rs:556
+        // A list a set of channels, until they hold four times the whole
+        // between them; past that the rest hear every channel's, which is the
+        // same sound and no more memory.
+
+[42] src/tracks.rs:629
     /// The track with the most note-ons, the first of them on a tie. `None`
     /// when no track has any.
 
-[39] src/tracks.rs:506
+[43] src/tracks.rs:649
     /// The output frame each of `ticks` falls on at `rate`, by the same clock
     /// and the same tempo map a normal render of the whole file uses.
     ///
     /// One pass over the tempo map for the lot, so converting every track's
     /// first and last note costs a sort, not a replay per tick.
 
-[40] src/tracks.rs:518
+[44] src/tracks.rs:661
             // A change on the event's own tick is applied first. It makes no
             // difference to that event's frame either way: the clock's base
             // frame is where the old tempo put that tick.
 
-[41] src/tracks.rs:533
+[45] src/tracks.rs:676
     /// Seconds from the start to the file's last event at `rate`. The render
     /// runs on past it by the release tail.
 
-[42] src/tracks.rs:545
+[46] src/tracks.rs:683
+/// Whether `ev` changes how a channel in `parts` sounds. A reset and a key of a
+/// tuning program name no channel and reach them all.
+
+[47] src/tracks.rs:702
     /// Track bytes decoded so far. Reaches `bytes_total` exactly when the scan
     /// finishes.
 
-[43] src/tracks.rs:552
+[48] src/tracks.rs:709
 /// Threads a scan of `tracks` tracks runs on when asked for `jobs`: one per
 /// core for 0, and never more than there are tracks.
 
-[44] src/tracks.rs:569
+[49] src/tracks.rs:726
     // What `MidiStream::open` says about a whole file, said here once for a
     // per-track render, whose tracks open the file through this header.
 
-[45] src/tracks.rs:583
+[50] src/tracks.rs:740
     // Largest first, so the long tracks start at once and the short ones fill
     // in around them. A file's time is bounded below by its largest track
     // whatever the order; this keeps it from being bounded by a large track
     // that happened to come last.
 
-[46] src/tracks.rs:630
+[51] src/tracks.rs:787
     // Concatenated in track order, so a stable sort by tick leaves each tick's
     // changes by track and then by position: the merged stream's order.
 
-[47] src/tracks.rs:702
+[52] src/tracks.rs:861
     // An ended track counts as read in full, bytes after its end-of-track
     // included, as `MidiStream::bytes_read` has it.
 
-[48] src/tracks.rs:732
+[53] src/tracks.rs:891
     /// Five tracks of every kind, with tempo changes on two of them -- one on
     /// the same tick as the other track's, and one on a note track.
 
-[49] src/tracks.rs:743
+[54] src/tracks.rs:902
         // 2: notes on two channels, a controller, and a tempo change of its
         // own on track 1's tick 960 and on 3000, where track 1 has none.
 
-[50] src/tracks.rs:781
+[55] src/tracks.rs:940
         // 1,082 voices a track: 1,352 slots with the steal
         // headroom, so 86,528.
 
-[51] src/tracks.rs:790
+[56] src/tracks.rs:949
     /// UTF-8 when it is UTF-8, Shift-JIS when it is not, and the old lossy
     /// reading only for bytes that are neither.
 
-[52] src/tracks.rs:851
+[57] src/tracks.rs:1011
     /// The scan's tempo map and note count are what the merged stream plays,
     /// and its clock puts every event on the frame a normal render's does.
 
-[53] src/tracks.rs:882
+[58] src/tracks.rs:1042
     /// Forty tracks of assorted lengths, scanned on one thread and on eight,
     /// come out identical, and progress lands on the total exactly.
 
-[54] src/tracks.rs:970
+[59] src/tracks.rs:1130
     /// A name longer than the reader keeps is cut, and the events after it
     /// still decode.

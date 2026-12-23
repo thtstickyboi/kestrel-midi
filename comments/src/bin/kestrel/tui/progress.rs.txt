@@ -69,111 +69,115 @@
             // Once the events are all read there is nothing left to estimate
             // from, so the middle field says what is happening instead.
 
-[13] src/bin/kestrel/tui/progress.rs:371
+[13] src/bin/kestrel/tui/progress.rs:331
+    // What they stand for: the same, unless coalescing has made one voice of
+    // several notes. Always there, so the screen keeps its height.
+
+[14] src/bin/kestrel/tui/progress.rs:374
 /// A per-track render's frame: its tracks, many at once, rather than one
 /// render's blocks. The same rows in every phase, as `frame`'s are.
 
-[14] src/bin/kestrel/tui/progress.rs:524
+[15] src/bin/kestrel/tui/progress.rs:527
 /// The terminal while the screen owns it: raw mode so Ctrl+C arrives as a key
 /// rather than killing the process, and no cursor. Restored on drop, which
 /// includes an unwinding panic.
 
-[15] src/bin/kestrel/tui/progress.rs:590
+[16] src/bin/kestrel/tui/progress.rs:593
         // A frame shorter than the one before leaves that one's last rows on
         // the screen: Merlin's mastering frame under its rendering one showed
         // a second RAM row and a second footer (reported 2026-11-02).
 
-[16] src/bin/kestrel/tui/progress.rs:622
+[17] src/bin/kestrel/tui/progress.rs:625
     // A per-track render has more to say a row, and was cramped at a normal
     // render's width (2026-09-24).
 
-[17] src/bin/kestrel/tui/progress.rs:631
+[18] src/bin/kestrel/tui/progress.rs:634
 /// `run`, with the frame a caller's own: what is drawn from a snapshot, and how
 /// wide the panel may grow. The loop, the keys and the two presses it takes to
 /// stop are the same for every render.
 
-[18] src/bin/kestrel/tui/progress.rs:689
+[19] src/bin/kestrel/tui/progress.rs:692
             // The poll is the frame clock: it returns at the next key, or when
             // the frame is up.
 
-[19] src/bin/kestrel/tui/progress.rs:697
+[20] src/bin/kestrel/tui/progress.rs:700
                     // The first press only arms it: one keypress should not throw
                     // away an hour of rendering, whichever kind of stop it is.
 
-[20] src/bin/kestrel/tui/progress.rs:717
+[21] src/bin/kestrel/tui/progress.rs:720
     /// Its soundfont set, from 1, and how many sets the batch loads. Filled in
     /// by `run_batch`, which knows the grouping.
 
-[21] src/bin/kestrel/tui/progress.rs:728
+[22] src/bin/kestrel/tui/progress.rs:731
     /// The monitor of the job on the screen: each job gets a fresh one, so its
     /// counters start from nothing.
 
-[22] src/bin/kestrel/tui/progress.rs:744
+[23] src/bin/kestrel/tui/progress.rs:747
 /// The batch's observer: each job's own render reports to a monitor of its own,
 /// which the screen reads, and a stop asked for on the screen reaches whichever
 /// job is running -- or none of them yet, between two.
 
-[23] src/bin/kestrel/tui/progress.rs:753
+[24] src/bin/kestrel/tui/progress.rs:756
     /// Put job `index` on the screen, on a monitor of its own, unless it
     /// already is.
 
-[24] src/bin/kestrel/tui/progress.rs:805
+[25] src/bin/kestrel/tui/progress.rs:808
         // A job that never started, because its set would not load, still gets
         // its end on the screen.
 
-[25] src/bin/kestrel/tui/progress.rs:821
+[26] src/bin/kestrel/tui/progress.rs:824
 /// Run a batch with the progress screen up, one job at a time on the screen.
 /// `labels` has one entry for each job, in the order they were listed; each
 /// carries its `BatchRow`, which this fills in as the batch goes.
 
-[26] src/bin/kestrel/tui/progress.rs:1003
+[27] src/bin/kestrel/tui/progress.rs:1008
     /// Every phase lays out to the same rectangle, so the screen never leaves
     /// a stale row behind when it moves from setup to rendering.
 
-[27] src/bin/kestrel/tui/progress.rs:1032
+[28] src/bin/kestrel/tui/progress.rs:1037
     /// The footer that offers both stops sits in the panel's bottom edge, which has
     /// the room of the content's width: at the narrowest it still has to make the
     /// same rectangle, or the edge breaks.
 
-[28] src/bin/kestrel/tui/progress.rs:1066
+[29] src/bin/kestrel/tui/progress.rs:1071
     /// Which stop a key asks for: Ctrl+C and Esc keep the progress, Ctrl+D does not,
     /// and Ctrl+D means nothing to a render that has none to keep. A bare D, which
     /// was the key for a while, is just a letter now.
 
-[29] src/bin/kestrel/tui/progress.rs:1096
+[30] src/bin/kestrel/tui/progress.rs:1101
     /// And so does a per-track render's, whose rows differ from a normal
     /// render's but must not move between phases either.
 
-[30] src/bin/kestrel/tui/progress.rs:1115
+[31] src/bin/kestrel/tui/progress.rs:1120
                 // Half the notes read and 30% of the blocks inside them, not
                 // the 40% of all blocks: 0.55 x 50% + 0.45 x 30%.
 
-[31] src/bin/kestrel/tui/progress.rs:1118
+[32] src/bin/kestrel/tui/progress.rs:1123
                 // Of the file being made: 240 s x 41% in 4 s, not the
                 // tracks' summed audio (102.1 s in 4 s).
 
-[32] src/bin/kestrel/tui/progress.rs:1134
+[33] src/bin/kestrel/tui/progress.rs:1139
     /// At its own width a per-track render's rows fit whole, with figures the
     /// size a render of thousands of tracks reaches. At a normal render's
     /// width they were
     /// cut ("now 740.…", 2026-09-24).
 
-[33] src/bin/kestrel/tui/progress.rs:1160
+[34] src/bin/kestrel/tui/progress.rs:1165
     /// Not a check: prints one frame per phase as plain text, to look at a
     /// layout change without a terminal.
     /// `cargo test --bin kestrel preview_frames -- --ignored --nocapture`
 
-[34] src/bin/kestrel/tui/progress.rs:1191
+[35] src/bin/kestrel/tui/progress.rs:1196
     /// A merlin job in a guided batch has its render's progress passed on to the
     /// job's monitor, which is what the screen's stop reaches: a batch observer
     /// that dropped it would leave the job without a way to be stopped.
 
-[35] src/bin/kestrel/tui/progress.rs:1213
+[36] src/bin/kestrel/tui/progress.rs:1218
     /// What a terminal shows after the bytes `paint` writes: moves, clears and
     /// text, and nothing else (colour and the synchronised-update markers
     /// change no cell). Enough to see what is left on the screen.
 
-[36] src/bin/kestrel/tui/progress.rs:1258
+[37] src/bin/kestrel/tui/progress.rs:1263
     /// A frame that is shorter than the one before it leaves none of that one
     /// on the screen. Merlin's stages have different heights, and the screen
     /// once cleared only the rows of the frame it was drawing: its mastering

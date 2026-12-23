@@ -209,6 +209,7 @@ pub struct Stats {
     pub notes_skipped: u64,
     pub voices_spawned: u64,
     pub peak_voices: u64,
+    pub peak_effective_voices: u64,
     pub stolen: u64,
     pub dropped: u64,
     pub peak_level: f32,
@@ -300,6 +301,7 @@ pub struct Single {
     pub blocks: u64,
     /// The most voices that were alive after any block, which only the render \[14\]
     pub peak_voices: u64,
+    pub peak_effective_voices: u64,
     pub audio: Audio,
 }
 

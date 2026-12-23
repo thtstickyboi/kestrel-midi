@@ -71,237 +71,263 @@
 /// convolution, heads, the master's growth, key starts, sustains, and filters,
 /// mix and carry.
 
-[6] src/merlin/kmgpu.rs:95
+[6] src/merlin/kmgpu.rs:96
 /// Sustains the kernel builder renders a chunk, and the bytes of rows a
 /// chunk lands in before they are copied into the pool.
 
-[7] src/merlin/kmgpu.rs:100
+[7] src/merlin/kmgpu.rs:101
 /// A params table for the kernel builder, its jobs' commands and frames, and
 /// each job's word in the pool.
 
-[8] src/merlin/kmgpu.rs:111
+[8] src/merlin/kmgpu.rs:112
 /// One group's impulses, `(entry, frame from the window's start, [left,
 /// right] with the weight in)`, in the order they were planned, and its bus.
 
-[9] src/merlin/kmgpu.rs:116
+[9] src/merlin/kmgpu.rs:117
     /// Impulses a CC120 cuts in their tails, always added in the time domain,
     /// with the frames from each to its cut: a transform has no way to stop a
     /// kernel part way.
 
-[10] src/merlin/kmgpu.rs:186
+[10] src/merlin/kmgpu.rs:187
     /// A subset of the entries' kernels, `(offset, length)` in the kernel
     /// pool, to transform at `n`.
 
-[11] src/merlin/kmgpu.rs:198
+[11] src/merlin/kmgpu.rs:199
 /// A kernel as the device cuts it from the pool (`kmconv.wgsl`'s
 /// `load_kernels`): `len` frames from `at`, of which `valid` exist, the first
 /// `plain` as they are and each after scaled by `r^(rel0 + f - plain)`.
 
-[12] src/merlin/kmgpu.rs:226
+[12] src/merlin/kmgpu.rs:227
 /// A pair's entry in `mac` with this bit set has panned impulses on a stereo
 /// kernel, so it takes the full product.
 
-[13] src/merlin/kmgpu.rs:230
+[13] src/merlin/kmgpu.rs:231
 /// Kernels laid end to end onto the end of `pool`, and each one's descriptor,
 /// in their order.
 
-[14] src/merlin/kmgpu.rs:242
+[14] src/merlin/kmgpu.rs:243
 /// A sparse impulse: its frame from the window's start, its entry, its gain,
 /// and where a CC120 stops it.
 
-[15] src/merlin/kmgpu.rs:246
+[15] src/merlin/kmgpu.rs:247
 /// One group's impulses sorted once by `(block, entry, offset, planned
 /// order)` and parted by how many share their (block, entry) pair: the dense
 /// pairs for the transform, the rest for `direct`. Impulses that share a frame
 /// of an entry are merged in planned order, in f64.
 
-[16] src/merlin/kmgpu.rs:264
+[16] src/merlin/kmgpu.rs:265
         // A key's impulses are mostly in one or two groups, so a large group
         // sorts on every thread. The keys are distinct (the planned index is
         // in them), so the order is the same either way.
 
-[17] src/merlin/kmgpu.rs:314
+[17] src/merlin/kmgpu.rs:315
 /// Frames in one chunk of the block-parallel recurrence. `kmconv.wgsl`'s
 /// `CHUNK`; a window's frames are a multiple of it.
 
-[18] src/merlin/kmgpu.rs:318
+[18] src/merlin/kmgpu.rs:319
 /// Each filter's powers of its state matrix `A = [[-a1, 1], [-a2, 0]]`, in
 /// f64 and rounded once: the first row of `A^k` for `k < BQ_CHUNK`, then
 /// both rows of `A^BQ_CHUNK`, `BQ_CHUNK + 2` pairs a filter. A filter that
 /// is off gets zeros, which nothing reads.
 
-[19] src/merlin/kmgpu.rs:344
+[19] src/merlin/kmgpu.rs:345
 /// Chunks each filter's state takes to fall a billion times over, from its
 /// state matrix `A = [[-a1, 1], [-a2, 0]]`: how long a bus goes on being
 /// filtered past its last input. Zero for a filter that is off, and
 /// `u32::MAX` for one that does not settle inside `RING_OUT`.
 
-[20] src/merlin/kmgpu.rs:378
+[20] src/merlin/kmgpu.rs:379
     /// `(rows, cols, mode)`: `(n2, N1, 0)`, `(N1, n2, 1)`, `(n2, N1, 2)`,
     /// `(N1, n2, 0)`.
 
-[21] src/merlin/kmgpu.rs:478
+[21] src/merlin/kmgpu.rs:454
+    /// Waiting for the device so its upload staging is given back.
+    /// Host time, submitting the marker included; not the device's.
+
+[22] src/merlin/kmgpu.rs:475
+/// What a bent pass's moving filters need to read their schedule in its `tau`
+/// (`KmGpu::warp_filter_rows`): the pass's clock, the filter groups its buses
+/// use (one more than their index), and the `tau` frames `[lo, hi)` it covers.
+
+[23] src/merlin/kmgpu.rs:491
     /// The kernel builder on this device, which renders a key's sustains
     /// straight into its pool; with the bank's sample pool it reads.
 
-[22] src/merlin/kmgpu.rs:506
+[24] src/merlin/kmgpu.rs:519
     /// The song's master, every key added in at its windows' frames, and
     /// how many frames it holds.
 
-[23] src/merlin/kmgpu.rs:509
+[25] src/merlin/kmgpu.rs:522
     /// While a channel's bent notes render, what the windows add into in place
     /// of the master, in `tau`, and the frames it has; and the runs of the
     /// clock that reads it back.
 
-[24] src/merlin/kmgpu.rs:516
+[26] src/merlin/kmgpu.rs:529
     /// `kmconv.wgsl`'s powers of each filter's state matrix, and the
     /// chunks' states for the block-parallel recurrence.
 
-[25] src/merlin/kmgpu.rs:522
+[27] src/merlin/kmgpu.rs:535
     /// Which pages of each bus hold anything, `[buses][stride / PAGE]`, the
     /// carry's included: what a window's end walks, so a bus costs what was
     /// written on it and not its window's length. A bus's window is mostly
     /// silence on sparse files: 21% of it is written on one, 26% on another.
 
-[26] src/merlin/kmgpu.rs:527
+[28] src/merlin/kmgpu.rs:540
     /// Chunks each bus's filter rings for past its last input (`ring_chunks`),
     /// and how many of those each still has as the next window starts.
 
-[27] src/merlin/kmgpu.rs:531
+[29] src/merlin/kmgpu.rs:544
     /// A window's end's lists: the cells to filter, the cells a start state
     /// reaches, the buses to mix by page, and the pages to move and to clear.
 
-[28] src/merlin/kmgpu.rs:568
+[30] src/merlin/kmgpu.rs:551
+    /// Each bus's gain curve (0 none, else one more than its index), as the
+    /// host last set them, and on the device; every curve's rows and where
+    /// each starts; the gate tile and its reciprocal. See `mix`.
+
+[31] src/merlin/kmgpu.rs:556
+    /// Each bus's moving filter, `[cutoff cents, resonance cB, reach, filter
+    /// group]` with group 0 for one that stands still, as the host last set
+    /// them; on the device, the group per bus and the rest per bus; every
+    /// filter group's rows and where each starts; each moving cell's
+    /// transition; the sample rate. See `mv_knot`.
+
+[32] src/merlin/kmgpu.rs:566
+    /// A bent pass's own filter rows and offsets, swapped with `frows` and
+    /// `foffs` while it runs (`fwarped`); and the song's rows on the host,
+    /// which they are built from.
+
+[33] src/merlin/kmgpu.rs:608
 /// One entry point's shader: everything before the first `//#section` line --
 /// the structs every pass shares -- and that entry point's own section. Each
 /// pass gets a module of its own because the passes reuse binding numbers for
 /// different variables.
 
-[29] src/merlin/kmgpu.rs:740
+[34] src/merlin/kmgpu.rs:797
     /// The transform size for kernels up to `lmax` frames: a power of two at
     /// least twice as long, so a block's hop is at least half of it.
 
-[30] src/merlin/kmgpu.rs:751
+[35] src/merlin/kmgpu.rs:808
     /// Frames a window can hold with `filters` buses inside `bytes`, `carry`
     /// past each: a whole number of pages, and at least the carry.
 
-[31] src/merlin/kmgpu.rs:794
+[36] src/merlin/kmgpu.rs:851
     /// The four-step forward (or inverse) transform of `count` signals of `n`
     /// points in `data`, using `scratch` as the other half of each transpose.
 
-[32] src/merlin/kmgpu.rs:837
+[37] src/merlin/kmgpu.rs:894
     /// Size the buses for `filters` filters with these coefficients (`None`
     /// passes through), `frames` a window and `carry` past each, all zero.
 
-[33] src/merlin/kmgpu.rs:903
+[38] src/merlin/kmgpu.rs:960
     /// More filters than the buses were made for, between two windows: the
     /// buses there are keep what they carry into the next window and their
     /// filters' state, and the new ones start empty. In place when the buses'
     /// buffer has the room, as a streamed key's does.
 
-[34] src/merlin/kmgpu.rs:983
+[39] src/merlin/kmgpu.rs:1040
     /// A new key whose buses are its own filters, `coefs` in the order its
     /// pieces name them (`None` passes through): the last key's buses and
     /// every filter's state cleared, then buses, coefficients and state for
     /// these alone. So the buses are bounded by the filters one key uses,
     /// however many the file makes.
 
-[35] src/merlin/kmgpu.rs:992
+[40] src/merlin/kmgpu.rs:1049
     /// `start_key_with`, the buses' buffer holding `room` filters however few
     /// the key starts with, so `grow` adds the rest in place.
 
-[36] src/merlin/kmgpu.rs:1002
+[41] src/merlin/kmgpu.rs:1059
         // Laid out at another stride, so what the last key left anywhere in
         // them is cleared, not only its own buses.
 
-[37] src/merlin/kmgpu.rs:1054
+[42] src/merlin/kmgpu.rs:1111
     /// Count `bytes` handed to the queue, and once more than `STAGING_BYTES`
     /// are waiting, wait for the device: `write_buffer`'s staging is given back
     /// only as the work that reads it finishes, so without this a dense
     /// window's whole upload sits in host memory until the window ends.
 
-[38] src/merlin/kmgpu.rs:1064
+[43] src/merlin/kmgpu.rs:1121
             // Wait for what was handed over up to the last time, not for
             // everything: the device works on this period's while the host
             // makes the next, and at most two periods' staging are held.
 
-[39] src/merlin/kmgpu.rs:1084
+[44] src/merlin/kmgpu.rs:1141
     /// One key's part of the window: its groups' convolutions onto their
     /// buses, then its heads. `kernels` are the key's entries in id order;
     /// `sustains` its waveforms, which the heads' `base` and `cap` already
     /// point into as if laid end to end in this order.
 
-[40] src/merlin/kmgpu.rs:1165
+[45] src/merlin/kmgpu.rs:1230
     /// Render the next keys' sustains here, on the device, with `bank`'s
     /// sample pool uploaded beside the convolution's buffers.
 
-[41] src/merlin/kmgpu.rs:1184
+[46] src/merlin/kmgpu.rs:1249
     /// The pool the next windows read, rendered here: job `j`'s sustain at
     /// word `at[j]`, `total` words in all, through `params`.
 
-[42] src/merlin/kmgpu.rs:1197
+[47] src/merlin/kmgpu.rs:1262
         // A bigger pool only once the device is done with the smaller one, so
         // the two are never held at once.
 
-[43] src/merlin/kmgpu.rs:1223
+[48] src/merlin/kmgpu.rs:1288
     /// The pool the next windows read by offset: the sustains the heads'
     /// `base` and `cap` name, which the kernel table cuts kernels from too, and
     /// any kernels laid in whole.
 
-[44] src/merlin/kmgpu.rs:1236
+[49] src/merlin/kmgpu.rs:1301
     /// `key`'s host work, on any thread: everything the device is handed,
     /// sorted, merged, laid out and checked, in the order `put` hands it over.
 
-[45] src/merlin/kmgpu.rs:1252
+[50] src/merlin/kmgpu.rs:1317
         // What goes up: the impulses and the heads; the kernels and sustains
         // are in the pools.
 
-[46] src/merlin/kmgpu.rs:1319
+[51] src/merlin/kmgpu.rs:1384
     /// The spectra of the kernels `desc` names in the kernel pool (offset and
     /// length each) into `k`, at `n`.
 
-[47] src/merlin/kmgpu.rs:1358
+[52] src/merlin/kmgpu.rs:1423
         // Each group sorted, parted and merged once, the groups side by side:
         // each one's result depends on its impulses alone.
 
-[48] src/merlin/kmgpu.rs:1362
+[53] src/merlin/kmgpu.rs:1427
         // The key's entries in subsets that fit one buffer, in id order: each
         // subset's spectra once, and every group's dense pairs on it, gathered
         // in (group, block, entry) order.
 
-[49] src/merlin/kmgpu.rs:1400
+[54] src/merlin/kmgpu.rs:1465
         // Short kernels apart from long ones: a page walks every impulse its
         // list's longest kernel could reach it from, so a segment beside a
         // release tail would be read for the tail's length.
 
-[50] src/merlin/kmgpu.rs:1433
+[55] src/merlin/kmgpu.rs:1498
     /// The sparse pairs' impulses added onto their buses in the time domain,
     /// after the key's transforms: each group's in (frame, entry) order, merged
     /// (`Prepped::sparse`), and every page they reach given one item naming the
     /// run of them that can reach it. `rec` makes an impulse's record from its
     /// frame, kernel row, gain and stop; hands back the records, items and rows.
 
-[51] src/merlin/kmgpu.rs:1469
+[56] src/merlin/kmgpu.rs:1534
             // An impulse can reach a page if it starts before the page ends
             // and no more than the group's longest kernel before it begins.
 
-[52] src/merlin/kmgpu.rs:1524
+[57] src/merlin/kmgpu.rs:1589
     /// Dense pairs of one subset of the key's entries, `(group, block, entry)`
     /// in that order, and their impulses `(pair, offset, gain)` in pair order,
     /// each group onto the bus that starts at its `bases` row: in chunks that
     /// fill a buffer whatever group the pairs come from.
 
-[53] src/merlin/kmgpu.rs:1553
+[58] src/merlin/kmgpu.rs:1618
             // A stereo kernel is `left + i * right`, so its impulses go up as
             // mid and side, and only a pair with any side takes the full
             // product. See `mac`.
 
-[54] src/merlin/kmgpu.rs:1570
+[59] src/merlin/kmgpu.rs:1635
             // Overlap-add, even blocks then odd: only neighbouring blocks of a
             // group overlap, and groups are on different buses, so neither pass
             // has two blocks writing one frame.
 
-[55] src/merlin/kmgpu.rs:1650
+[60] src/merlin/kmgpu.rs:1715
     /// A key's heads onto their buses: filed by (page, bus), in their order
     /// within each, and gathered one workgroup an item. Pages in order, buses
     /// in order, heads in their planned order: the order each frame is summed
@@ -309,19 +335,51 @@
     /// sort of every (page, bus, head) was over half of this on the densest
     /// file.
 
-[56] src/merlin/kmgpu.rs:1726
+[61] src/merlin/kmgpu.rs:1791
     /// A new key: the buses the last one wrote, and every filter's state, back
     /// to zero. The rest of the buses were never written since the last time.
 
-[57] src/merlin/kmgpu.rs:1745
+[62] src/merlin/kmgpu.rs:1810
     /// The master at `need` frames at least, grown by half again so a song
     /// is not copied once a window.
 
-[58] src/merlin/kmgpu.rs:1783
+[63] src/merlin/kmgpu.rs:1842
+    /// The gain curves buses can be multiplied by: each curve's rows, one a
+    /// gate tile of `tile` frames, from tile 0 to its last change. Once a
+    /// render, before any window ends.
+
+[64] src/merlin/kmgpu.rs:1862
+    /// Every filter group's rows, `[cutoff cents, resonance cB]` added, one a
+    /// gate tile from tile 0 to its last change, at sample rate `sr`. Once a
+    /// render, before any window ends.
+
+[65] src/merlin/kmgpu.rs:1886
+    /// A bent pass's filter rows: its moving buses run in the pass's `tau`, so
+    /// knot `m + 1` (`tau = (m + 1) * tile`) takes the song's filter offset at
+    /// `w.frame(tau)`, between that frame's two knots as a song bus ramps, and
+    /// its cutoff lowered by the bend there: a filter run in `tau` and read
+    /// back at `r` tau a frame sounds `r` times higher. Only `groups`' rows
+    /// are built, over the knots `[lo, hi)` of `tau` reaches; a group's third
+    /// word is the knot its first row is.
+
+[66] src/merlin/kmgpu.rs:1922
+    /// Each bus's gain curve from here on, in bus order: 0 for none, else one
+    /// more than the curve's index in `set_gain_curves`; and its moving filter,
+    /// `[cutoff cents, resonance cB, reach, filter group]`, group 0 for one
+    /// that stands still. Buses past the end have neither. A moving filter
+    /// rings as long as a state may carry (`RING_OUT`): its slowest setting is
+    /// its schedule's, not its resting one's.
+
+[67] src/merlin/kmgpu.rs:1941
+    /// The windows from here add into a master of their own, until `warp_end`;
+    /// with `filt`, their moving filters read the pass's own rows
+    /// (`warp_filter_rows`) until then too.
+
+[68] src/merlin/kmgpu.rs:1964
     /// Back to the song's master, and what the windows added since `warp_begin`
     /// read into it at the clock `w`, from `tau` `lo` to `hi`.
 
-[59] src/merlin/kmgpu.rs:1813
+[69] src/merlin/kmgpu.rs:1997
     /// The window's end for the current key, the window starting at frame
     /// `at` of the song: its buses through their filters, mixed and added into
     /// the song's master there, and their carry moved on to the key's next
@@ -329,34 +387,34 @@
     /// and those a filter still rings into, so a key costs its notes. Nothing
     /// is read back.
 
-[60] src/merlin/kmgpu.rs:1831
+[70] src/merlin/kmgpu.rs:2015
         // The cells to filter, written in this window; and every cell with
         // anything in it after that, which a start state reaches. Past a
         // filter's ring a state is a billionth of what it was and stops.
 
-[61] src/merlin/kmgpu.rs:1867
+[71] src/merlin/kmgpu.rs:2051
         // What the window leaves: its cells cleared, and the carry's moved to
         // the next window's start, where they count as written.
 
-[62] src/merlin/kmgpu.rs:1973
+[72] src/merlin/kmgpu.rs:2188
         // A bus with nothing new for `QUIET_WINDOWS` has drained its carry and
         // rung out: it goes quiet, costing nothing until it is written again,
         // so a sparse key costs its notes and not the song's length.
 
-[63] src/merlin/kmgpu.rs:1983
+[73] src/merlin/kmgpu.rs:2198
         // The window's work counts toward the throttle, as uploads do: a
         // sparse key uploads next to nothing and would otherwise queue windows
         // without limit.
 
-[64] src/merlin/kmgpu.rs:1989
+[74] src/merlin/kmgpu.rs:2204
     /// The song's master, its first `frames`, back as interleaved stereo:
     /// the one readback of a render.
 
-[65] src/merlin/kmgpu.rs:2036
+[75] src/merlin/kmgpu.rs:2251
     /// A biquad's state with nothing going in, `frames` on from each of the
     /// two unit states: the largest of what is left.
 
-[66] src/merlin/kmgpu.rs:2058
+[76] src/merlin/kmgpu.rs:2273
     /// A filter's ring is long enough and not much more, from a low resonant
     /// one to one near the top; off, it has none; and a filter that would ring
     /// past `RING_OUT` is never treated as settled.

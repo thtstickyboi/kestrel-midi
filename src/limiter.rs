@@ -244,7 +244,7 @@ impl OutputStage {
         match (&mut self.dc, had_dc) {
             (Some(dc), true) => dc.load_state(d)?,
             (None, false) => {}
-            _ => bail!("the saved output stage and this render disagree about --dc-blocker"),
+            _ => bail!("the saved output stage and this render disagree about the DC blocker"),
         }
         self.peak = d.f32()?;
         Ok(())

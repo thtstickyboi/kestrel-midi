@@ -73,10 +73,21 @@ pub struct VoiceDesc {
     pub menv: Option<ModEnvParams>,
     /// The right half of a stereo sample, `cmd.smp_base` for a mono voice.
     pub smp_base_r: u32,
+    /// For a note CC74 or CC71 moves under while it sounds: its channel's \[13\]
+    pub moving: Option<MovingFilter>,
+    /// Its attack and decay as CC73 and CC75 moved them under it, empty for \[14\]
+    pub env: crate::merlin::kernel::EnvSched,
+}
+
+/// A voice whose filter follows its channel's CC74 and CC71: the filter group \[15\]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MovingFilter {
+    pub group: u8,
+    pub rest: [f32; 3],
 }
 
 impl VoiceDesc {
-    /// The command a record of this voice stands for, as merlin holds it once \[13\]
+    /// The command a record of this voice stands for, as merlin holds it once \[16\]
     pub fn cmd_for(&self, r: &RunRec) -> SpawnCmd {
         let mut c = self.cmd;
         c.gate_slot = r.slot;
@@ -86,11 +97,11 @@ impl VoiceDesc {
     }
 }
 
-/// Clear what differs between copies of one note -- its id, its ordinal on the \[14\]
+/// Clear what differs between copies of one note -- its id, its ordinal on the \[17\]
 fn strip_note(c: &SpawnCmd) -> SpawnCmd {
     let mut c = *c;
     c.note_id_lo = 0;
-    c.note_id_hi &= !NOTE_HI_MASK;
+    c.note_id_hi &= crate::voice::GLIDE_HI_MASK;
     c.ordinal = 0;
     c.start_rel = 0;
     c.row_bias = 0;
@@ -106,7 +117,7 @@ pub(crate) fn strip_voice(c: &SpawnCmd) -> SpawnCmd {
     c
 }
 
-/// A voice table key: the stripped command, compared and hashed by its bytes, \[15\]
+/// A voice table key: the stripped command, compared and hashed by its bytes, \[18\]
 #[derive(Clone, Copy)]
 struct CmdKey {
     cmd: SpawnCmd,
@@ -128,7 +139,7 @@ impl Hash for CmdKey {
     }
 }
 
-/// `MerlinSynth`'s `VoiceKey`, which its promotion count is keyed on: the \[16\]
+/// `MerlinSynth`'s `VoiceKey`, which its promotion count is keyed on: the \[19\]
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct PromoteKey {
     params: u32,
@@ -158,7 +169,7 @@ impl PromoteKey {
     }
 }
 
-/// An order-free digest of a list of notes, copy by copy. \[17\]
+/// An order-free digest of a list of notes, copy by copy. \[20\]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NoteDigest {
     pub copies: u64,
@@ -220,10 +231,10 @@ pub fn store_budget(cfg: &Config) -> usize {
     }
 }
 
-/// Records a key's list holds in one sealed chunk: 160 KiB. A list grows by \[18\]
+/// Records a key's list holds in one sealed chunk: 160 KiB. A list grows by \[21\]
 pub const CHUNK: usize = 4 << 10;
 
-/// One key's records: on disk, then sealed in memory, then the open tail, which \[19\]
+/// One key's records: on disk, then sealed in memory, then the open tail, which \[22\]
 #[derive(Default)]
 struct KeyList {
     /// (first record in the spill file, records), oldest first.
@@ -238,7 +249,7 @@ impl KeyList {
     }
 }
 
-/// The spill file, shared by the store that writes it and the sealed windows \[20\]
+/// The spill file, shared by the store that writes it and the sealed windows \[23\]
 struct Spill {
     file: Option<std::fs::File>,
     path: PathBuf,
@@ -265,14 +276,14 @@ fn window_lists() -> WindowLists {
     (0..KEYS).map(|_| KeyList::default()).collect()
 }
 
-/// The records, one list per (window, key), inside one memory budget that \[21\]
+/// The records, one list per (window, key), inside one memory budget that \[24\]
 pub struct BucketStore {
-    /// The windows not yet sealed, oldest first: `windows[i]` is window \[22\]
+    /// The windows not yet sealed, oldest first: `windows[i]` is window \[25\]
     windows: VecDeque<WindowLists>,
     base: u64,
-    /// Record storage held in memory by the windows not yet sealed, as \[23\]
+    /// Record storage held in memory by the windows not yet sealed, as \[26\]
     held: usize,
-    /// The same for sealed windows still held by their reader, which gives it \[24\]
+    /// The same for sealed windows still held by their reader, which gives it \[27\]
     sealed: Arc<AtomicUsize>,
     budget: usize,
     dir: PathBuf,
@@ -296,7 +307,7 @@ impl BucketStore {
             base: 0,
             held: 0,
             sealed: Arc::new(AtomicUsize::new(0)),
-            // [25]
+            // [28]
             budget: budget.max(KEYS * CHUNK * REC),
             dir: dir.to_path_buf(),
             spill: None,
@@ -314,7 +325,7 @@ impl BucketStore {
         self.budget
     }
 
-    /// What the budget covers now: the unsealed windows and the sealed ones \[26\]
+    /// What the budget covers now: the unsealed windows and the sealed ones \[29\]
     pub fn held(&self) -> usize {
         self.held + self.sealed.load(Ordering::Relaxed)
     }
@@ -362,12 +373,12 @@ impl BucketStore {
         Ok(())
     }
 
-    /// Write whole lists out, largest first, until a quarter of the budget is \[27\]
+    /// Write whole lists out, largest first, until a quarter of the budget is \[30\]
     fn spill_down(&mut self) -> Result<()> {
         let t = std::time::Instant::now();
         let target = self.budget / 4 * 3;
         while self.held() > target {
-            // [28]
+            // [31]
             let mut best = (0usize, 0usize, 0usize);
             for (i, lists) in self.windows.iter().enumerate() {
                 for (k, l) in lists.iter().enumerate() {
@@ -422,7 +433,7 @@ impl BucketStore {
         Ok(())
     }
 
-    /// Hand over the oldest open window, whole, to be read: everything filed \[29\]
+    /// Hand over the oldest open window, whole, to be read: everything filed \[32\]
     pub fn seal_front(&mut self) -> Result<SealedWindow> {
         let mut lists = self.windows.pop_front().unwrap_or_else(window_lists);
         let index = self.base;
@@ -457,12 +468,12 @@ impl BucketStore {
         self.windows.front()
     }
 
-    /// Records filed under `key` in the oldest open window: all of them, \[30\]
+    /// Records filed under `key` in the oldest open window: all of them, \[33\]
     pub fn key_len(&self, key: usize) -> u64 {
         self.front().map_or(0, |w| w[key].len())
     }
 
-    /// `key`'s records in the oldest open window -- all of them, without \[31\]
+    /// `key`'s records in the oldest open window -- all of them, without \[34\]
     pub fn key_records(&self, key: usize) -> Result<KeyRecords<'_>> {
         match self.front() {
             Some(w) => w[key].records(self.spill.as_deref()),
@@ -470,7 +481,7 @@ impl BucketStore {
         }
     }
 
-    /// Hand `f` every record filed under `key` in the oldest open window, in \[32\]
+    /// Hand `f` every record filed under `key` in the oldest open window, in \[35\]
     pub fn read_key(&mut self, key: usize, mut f: impl FnMut(&[RunRec]) -> Result<()>) -> Result<()> {
         let recs = self.key_records(key)?;
         for c in recs.chunks() {
@@ -486,12 +497,12 @@ impl KeyList {
         self.on_disk.iter().map(|&(_, n)| n as u64).sum::<u64>() + (self.sealed.len() * CHUNK + self.tail.len()) as u64
     }
 
-    /// The records in the order they were filed, without copying what is in \[33\]
+    /// The records in the order they were filed, without copying what is in \[36\]
     fn records<'a>(&'a self, spill: Option<&Spill>) -> Result<KeyRecords<'a>> {
         self.records_between(spill, 0, usize::MAX)
     }
 
-    /// Records `[lo, hi)` of the list, the same way: of what is on disk, only \[34\]
+    /// Records `[lo, hi)` of the list, the same way: of what is on disk, only \[37\]
     fn records_between<'a>(&'a self, spill: Option<&Spill>, lo: usize, hi: usize) -> Result<KeyRecords<'a>> {
         let mut disk: Vec<RunRec> = Vec::new();
         let mut at_rec = 0usize;
@@ -519,7 +530,7 @@ impl KeyList {
     }
 }
 
-/// A window the pass has finished filing, handed whole to its reader: every \[35\]
+/// A window the pass has finished filing, handed whole to its reader: every \[38\]
 pub struct SealedWindow {
     pub index: u64,
     lists: WindowLists,
@@ -551,7 +562,7 @@ impl Drop for SealedWindow {
     }
 }
 
-/// One key's records, from `key_records`: what was on disk, then what is in \[36\]
+/// One key's records, from `key_records`: what was on disk, then what is in \[39\]
 pub struct KeyRecords<'a> {
     disk: Vec<RunRec>,
     mem: Vec<&'a [RunRec]>,
@@ -564,7 +575,7 @@ impl KeyRecords<'_> {
     }
 }
 
-/// `buf.len()` bytes of `file` from `at`, without its cursor mattering, so \[37\]
+/// `buf.len()` bytes of `file` from `at`, without its cursor mattering, so \[40\]
 pub(crate) fn read_exact_at(file: &std::fs::File, mut buf: &mut [u8], mut at: u64) -> std::io::Result<()> {
     while !buf.is_empty() {
         #[cfg(windows)]
@@ -637,12 +648,12 @@ impl OpenRun {
     }
 }
 
-/// Where the pass's wall clock goes, cumulative seconds. \[38\]
+/// Where the pass's wall clock goes, cumulative seconds. \[41\]
 #[derive(Default, Clone, Copy)]
 struct Profile {
     /// `route`: the glide rule, the channel, the voice table and folding.
     route: f64,
-    /// `resolve`: pairing note-offs and filing the records, spill writes \[39\]
+    /// `resolve`: pairing note-offs and filing the records, spill writes \[42\]
     resolve: f64,
     /// `set_channels`' curve scan.
     curves: f64,
@@ -667,15 +678,15 @@ pub struct BucketPass {
     off_meta: Vec<u32>,
     off_runs: Vec<u32>,
 
-    /// The variant tables as installed, index minus one, and how many times \[40\]
+    /// The variant tables as installed, index minus one, and how many times \[43\]
     variants: Vec<Option<VariantTables>>,
     generation: Vec<u32>,
     voice_of: FxHashMap<CmdKey, u32>,
     voices: Vec<VoiceDesc>,
-    /// The last two voice rows each slot found, newest first (`u32::MAX` \[41\]
+    /// The last two voice rows each slot found, newest first (`u32::MAX` \[44\]
     voice_memo: Vec<[(CmdKey, u32); 2]>,
 
-    /// Open runs per slot, oldest first: ordinal order, which is the order the \[42\]
+    /// Open runs per slot, oldest first: ordinal order, which is the order the \[45\]
     open: Vec<VecDeque<OpenRun>>,
     live: usize,
     parts_open: bool,
@@ -685,7 +696,7 @@ pub struct BucketPass {
     store: BucketStore,
     curves: Vec<Vec<CtlPoint>>,
 
-    /// Mirroring merlin for the gate: its promotion threshold, its head-cache \[43\]
+    /// Mirroring merlin for the gate: its promotion threshold, its head-cache \[46\]
     mirror: bool,
     promote: u32,
     head_frames: u64,
@@ -704,9 +715,9 @@ pub struct BucketPass {
     pub peak_open: usize,
     prof: Profile,
 
-    /// Filing by window, for the per-key render: the window's length in \[44\]
+    /// Filing by window, for the per-key render: the window's length in \[47\]
     window: Option<u64>,
-    /// Each voice row's release tail as key-major plans it, its raw release \[45\]
+    /// Each voice row's release tail as key-major plans it, its raw release \[48\]
     voice_tail: Vec<u32>,
     tail_cap: u32,
     /// Two partitions, which key-major adds to where a note stops reaching.
@@ -716,7 +727,7 @@ pub struct BucketPass {
     reach_end: u64,
 }
 
-/// Frames past the last note's reach that key-major renders, for the bus \[46\]
+/// Frames past the last note's reach that key-major renders, for the bus \[49\]
 pub const RING_OUT: u64 = 96_000;
 
 impl BucketPass {
@@ -789,7 +800,7 @@ impl BucketPass {
         })
     }
 
-    /// File by windows of `frames`, every window sealed once the file is read \[47\]
+    /// File by windows of `frames`, every window sealed once the file is read \[50\]
     pub fn windowed(mut self, frames: u64) -> Self {
         self.window = Some(frames.max(1));
         self
@@ -800,7 +811,7 @@ impl BucketPass {
         self.ready.pop_front()
     }
 
-    /// Where key-major's render ends: the last record's reach and the bus \[48\]
+    /// Where key-major's render ends: the last record's reach and the bus \[51\]
     pub fn end(&self) -> u64 {
         self.reach_end + RING_OUT
     }
@@ -836,12 +847,12 @@ impl BucketPass {
         &self.curves
     }
 
-    /// What merlin would plan, by [`NoteDigest`]. Only kept with \[49\]
+    /// What merlin would plan, by [`NoteDigest`]. Only kept with \[52\]
     pub fn merlin_digest(&self) -> Option<NoteDigest> {
         self.mirror.then_some(self.digest_merlin)
     }
 
-    /// Every note filed, as it was filed. Only kept with \[50\]
+    /// Every note filed, as it was filed. Only kept with \[53\]
     pub fn filed_digest(&self) -> NoteDigest {
         self.digest_all
     }
@@ -886,7 +897,7 @@ impl BucketPass {
         q
     }
 
-    /// `MerlinSynth::apply_channel`: the channel's bend into the step and its \[51\]
+    /// `MerlinSynth::apply_channel`: the channel's bend into the step and its \[54\]
     fn apply_channel(&mut self, c: &mut SpawnCmd) -> [f32; 2] {
         let base = [c.gain_l, c.gain_r];
         if !self.bend_active && !self.gain_active {
@@ -952,7 +963,7 @@ impl BucketPass {
         crate::voice::off_frame(&self.off_meta, &self.off_runs, s, ordinal).map(|f| block_start + f as u64)
     }
 
-    /// `MerlinSynth::params_of`, and its fallback to the bank's row for a \[52\]
+    /// `MerlinSynth::params_of`, and its fallback to the bank's row for a \[55\]
     fn params_of(&self, variant: u32, base: usize) -> Option<RegionParams> {
         match variant.checked_sub(1) {
             None => self.bank.params.get(base).copied(),
@@ -984,7 +995,7 @@ impl BucketPass {
         }
     }
 
-    /// The voice table row for a resolved command, made on first sight with \[53\]
+    /// The voice table row for a resolved command, made on first sight with \[56\]
     fn voice_id(&mut self, m: &SpawnCmd) -> Result<u32> {
         let generation = match m.variant.checked_sub(1) {
             None => 0,
@@ -1011,7 +1022,7 @@ impl BucketPass {
         let v = self.voices.len() as u32;
         let tail = crate::merlin::kernel::release_frames(&params, &self.cfg).min(self.tail_cap as usize) as u32;
         self.voice_tail.push(tail);
-        self.voices.push(VoiceDesc { cmd: key.cmd, params, menv, smp_base_r: key.cmd.smp_base });
+        self.voices.push(VoiceDesc { cmd: key.cmd, params, menv, smp_base_r: key.cmd.smp_base, moving: None, env: Default::default() });
         self.voice_of.insert(key, v);
         let memo = &mut self.voice_memo[(m.gate_slot & SLOT_MASK) as usize];
         memo[1] = memo[0];
@@ -1019,7 +1030,7 @@ impl BucketPass {
         Ok(v)
     }
 
-    /// `MerlinSynth::open_block`'s part: which channels a CC120 cuts this \[54\]
+    /// `MerlinSynth::open_block`'s part: which channels a CC120 cuts this \[57\]
     fn open_block(&mut self) {
         self.clamp_scanned = false;
         self.cut_in_block.clear();
@@ -1036,7 +1047,7 @@ impl BucketPass {
         }
     }
 
-    /// `MerlinSynth::fold_into_run`'s rule, on the voice row rather than the \[55\]
+    /// `MerlinSynth::fold_into_run`'s rule, on the voice row rather than the \[58\]
     fn fold(&mut self, m: &SpawnCmd, voice: u32, start: u64, base: [f32; 2], flags: u16) -> bool {
         let ch = ChannelTable::channel_of(m.gate_slot);
         if self.cut_in_block.get(ch).copied().unwrap_or(true) {
@@ -1062,7 +1073,7 @@ impl BucketPass {
         false
     }
 
-    /// `MerlinSynth::route`, for every note: none goes anywhere else, so the \[56\]
+    /// `MerlinSynth::route`, for every note: none goes anywhere else, so the \[59\]
     fn route(&mut self, cmds: &[SpawnCmd]) -> Result<()> {
         let t = std::time::Instant::now();
         let block_start = self.block * self.block_frames;
@@ -1071,7 +1082,7 @@ impl BucketPass {
             let mut m = *c;
             let mut flags = 0u16;
             if m.flags > crate::porta::FLAG_BITS {
-                // [57]
+                // [60]
                 if self.mirror && self.promote > 0 {
                     flags |= OPEN_FALLBACK;
                 }
@@ -1115,7 +1126,7 @@ impl BucketPass {
         Ok(())
     }
 
-    /// File `count` copies of `o`, all released at `end`; `rel` is that frame \[58\]
+    /// File `count` copies of `o`, all released at `end`; `rel` is that frame \[61\]
     fn file(&mut self, o: &OpenRun, count: u16, end: u64, rel: u32) -> Result<()> {
         let c = self.chan_gain_at(o.slot, rel);
         let gain_end = [o.base[0] * c[0], o.base[1] * c[1]];
@@ -1141,7 +1152,7 @@ impl BucketPass {
             self.cut_notes += count as u64;
         }
         self.runs += 1;
-        // [59]
+        // [62]
         let tail = self.voice_tail[o.voice as usize] as u64;
         let heard = rec.duration as u64 + self.cfg.steal_fade_frames.max(1) as u64 + tail + 1;
         self.reach_end = self.reach_end.max(rec.start + rec.duration as u64 + self.cfg.steal_fade_frames as u64 + tail + self.two_p);
@@ -1152,7 +1163,7 @@ impl BucketPass {
         self.store.push(windows, (o.slot & SLOT_MASK) as usize % KEYS, rec)
     }
 
-    /// `MerlinSynth::resolve`, visiting only the slots this block's gates \[60\]
+    /// `MerlinSynth::resolve`, visiting only the slots this block's gates \[63\]
     fn resolve(&mut self) -> Result<()> {
         let t = std::time::Instant::now();
         let block_start = self.block * self.block_frames;
@@ -1166,7 +1177,7 @@ impl BucketPass {
             let mut q = std::mem::take(&mut self.open[s]);
             let base = self.off_meta[s * 2];
             let offs = self.off_runs[(end as usize - 1) * 2];
-            // [61]
+            // [64]
             let (mut kept, mut holes) = (false, false);
             for o in q.iter_mut() {
                 if o.ordinal > base && o.ordinal - base > offs {
@@ -1192,7 +1203,7 @@ impl BucketPass {
             }
             self.open[s] = q;
         }
-        // [62]
+        // [65]
         if self.mirror && (!self.clamp_scanned || self.head_frames < self.block_frames) {
             self.mirror_clamp(block_start);
             self.clamp_scanned = true;
@@ -1201,7 +1212,7 @@ impl BucketPass {
         Ok(())
     }
 
-    /// File what this block releases of one run, from its front, and say how \[63\]
+    /// File what this block releases of one run, from its front, and say how \[66\]
     fn release_run(&mut self, o: &OpenRun, block_start: u64) -> Result<u16> {
         let mut done: u16 = 0;
         while done < o.count {
@@ -1218,7 +1229,7 @@ impl BucketPass {
         Ok(done)
     }
 
-    /// Merlin's head-cache ceiling, for its digest only. A note merlin still \[64\]
+    /// Merlin's head-cache ceiling, for its digest only. A note merlin still \[67\]
     fn mirror_clamp(&mut self, block_start: u64) {
         let (bf, hf) = (self.block_frames, self.head_frames);
         for q in self.open.iter_mut() {
@@ -1376,7 +1387,7 @@ impl Backend for BucketPass {
         anyhow::bail!("the bucket pass has no pool, so the driver never steps over its blocks")
     }
 
-    /// Outstanding while any run waits for its note-off, which keeps the \[65\]
+    /// Outstanding while any run waits for its note-off, which keeps the \[68\]
     fn stats(&self) -> BlockStats {
         BlockStats { active_voices: self.live as u64, ..BlockStats::default() }
     }

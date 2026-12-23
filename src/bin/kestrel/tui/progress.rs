@@ -301,6 +301,8 @@ fn frame(labels: &Labels, snap: &Snapshot, rates: &Rates, view: &View) -> Vec<Li
         voices.push(c(format!(" of {}", style::thousands(labels.max_voices as u64)), DIM));
     }
     body.push(pair(col, "Voices", voices, "Peak", n(snap.peak_voices)));
+    // [13]
+    body.push(pair(col, "Effective", n(snap.effective_voices), "Peak", n(snap.peak_effective_voices)));
     body.push(pair(col, "Stolen", n(snap.stolen), "Dropped", n(snap.dropped)));
 
     body.push(memory(snap, col));
@@ -341,7 +343,7 @@ fn frame(labels: &Labels, snap: &Snapshot, rates: &Rates, view: &View) -> Vec<Li
     style::panel(title, &body, inner, footer)
 }
 
-/// A per-track render's frame: its tracks, many at once, rather than one \[13\]
+/// A per-track render's frame: its tracks, many at once, rather than one \[14\]
 fn track_frame(labels: &Labels, snap: &Snapshot, rates: &Rates, view: &View) -> Vec<Line> {
     let View {
         tick,
@@ -493,7 +495,7 @@ fn track_frame(labels: &Labels, snap: &Snapshot, rates: &Rates, view: &View) -> 
     style::panel(title, &body, inner, footer)
 }
 
-/// The terminal while the screen owns it: raw mode so Ctrl+C arrives as a key \[14\]
+/// The terminal while the screen owns it: raw mode so Ctrl+C arrives as a key \[15\]
 struct Screen {
     raw: bool,
     size: (u16, u16),
@@ -557,7 +559,7 @@ impl Screen {
             let _ = style::queue_line(&mut out, line);
             let _ = queue!(out, terminal::Clear(terminal::ClearType::UntilNewLine));
         }
-        // [15]
+        // [16]
         for i in stale_rows(self.rows, lines.len()) {
             let _ = queue!(out, cursor::MoveTo(0, self.top + i as u16), terminal::Clear(terminal::ClearType::CurrentLine));
         }
@@ -587,7 +589,7 @@ impl Drop for Screen {
 
 /// Render with the progress screen up, and return how it ended.
 pub fn run(job: &Job, plan: Plan, bank: Option<Arc<Bank>>, labels: &Labels) -> Result<Summary> {
-    // [16]
+    // [17]
     let widest = if labels.per_track { WIDEST_PER_TRACK } else { WIDEST };
     run_screen(job, plan, bank, widest, &|snap, rates, view| frame(labels, snap, rates, view))
 }
@@ -595,7 +597,7 @@ pub fn run(job: &Job, plan: Plan, bank: Option<Arc<Bank>>, labels: &Labels) -> R
 /// The widest Merlin's panel goes: a normal render's.
 pub(super) const MERLIN_WIDEST: usize = WIDEST;
 
-/// `run`, with the frame a caller's own: what is drawn from a snapshot, and how \[17\]
+/// `run`, with the frame a caller's own: what is drawn from a snapshot, and how \[18\]
 pub(super) fn run_screen(
     job: &Job,
     plan: Plan,
@@ -651,14 +653,14 @@ pub(super) fn run_screen(
                 std::thread::sleep(FRAME);
                 continue;
             }
-            // [18]
+            // [19]
             if !event::poll(FRAME).unwrap_or(false) {
                 continue;
             }
             if let Ok(Event::Key(key)) = event::read() {
                 let armed_now = armed.is_some_and(|t| t.elapsed() < CONFIRM);
                 match stop_key(&key, saving) {
-                    // [19]
+                    // [20]
                     Some(_) if !armed_now => armed = Some(Instant::now()),
                     Some(Stop::Keep) => monitor.cancel(),
                     Some(Stop::Discard) => monitor.cancel_discarding(),
@@ -677,7 +679,7 @@ pub struct BatchRow {
     /// The job on the screen, from 1, and how many there are.
     pub job: usize,
     pub jobs: usize,
-    /// Its soundfont set, from 1, and how many sets the batch loads. Filled in \[20\]
+    /// Its soundfont set, from 1, and how many sets the batch loads. Filled in \[21\]
     pub set: usize,
     pub sets: usize,
     /// Jobs finished, and of them how many failed. Live: filled in per frame.
@@ -687,7 +689,7 @@ pub struct BatchRow {
 
 /// What `run_batch` shares between the render thread and the screen.
 struct BatchShared {
-    /// The monitor of the job on the screen: each job gets a fresh one, so its \[21\]
+    /// The monitor of the job on the screen: each job gets a fresh one, so its \[22\]
     monitor: std::sync::Mutex<Arc<Monitor>>,
     /// That job, from 0; `usize::MAX` before the first.
     current: std::sync::atomic::AtomicUsize,
@@ -702,14 +704,14 @@ impl BatchShared {
     }
 }
 
-/// The batch's observer: each job's own render reports to a monitor of its own, \[22\]
+/// The batch's observer: each job's own render reports to a monitor of its own, \[23\]
 struct Watch {
     shared: Arc<BatchShared>,
     obs: session::MonitorObserver,
 }
 
 impl Watch {
-    /// Put job `index` on the screen, on a monitor of its own, unless it \[23\]
+    /// Put job `index` on the screen, on a monitor of its own, unless it \[24\]
     fn show(&mut self, index: usize) {
         use std::sync::atomic::Ordering::Relaxed;
         if self.shared.current.load(Relaxed) == index {
@@ -760,7 +762,7 @@ impl kestrel::batch::BatchObserver for Watch {
     fn finished(&mut self, _total: usize, result: &kestrel::batch::JobResult) {
         use kestrel::batch::Outcome;
         use std::sync::atomic::Ordering::Relaxed;
-        // [24]
+        // [25]
         self.show(result.index);
         let ended = match &result.outcome {
             Outcome::Done(s) => Ok(s.clone()),
@@ -775,7 +777,7 @@ impl kestrel::batch::BatchObserver for Watch {
     }
 }
 
-/// Run a batch with the progress screen up, one job at a time on the screen. \[25\]
+/// Run a batch with the progress screen up, one job at a time on the screen. \[26\]
 pub fn run_batch(plan: kestrel::batch::BatchPlan, mut labels: Vec<Labels>) -> kestrel::batch::BatchSummary {
     use std::sync::atomic::Ordering::Relaxed;
     let _busy = super::window::Busy::new();
@@ -923,8 +925,10 @@ mod tests {
             blocks: 1200,
             notes: 84_995,
             voices: 800,
+            effective_voices: 1_100,
             max_voices: 1 << 20,
             peak_voices: 35_004,
+            peak_effective_voices: 61_230,
             stolen: 0,
             dropped: 0,
             peak_level: 3.919,
@@ -955,7 +959,7 @@ mod tests {
         Phase::Finishing,
     ];
 
-    /// Every phase lays out to the same rectangle, so the screen never leaves \[26\]
+    /// Every phase lays out to the same rectangle, so the screen never leaves \[27\]
     #[test]
     fn every_phase_draws_the_same_rectangle() {
         let mut heights = Vec::new();
@@ -983,7 +987,7 @@ mod tests {
         assert!(heights.iter().all(|&h| h == heights[0]), "{heights:?}");
     }
 
-    /// The footer that offers both stops sits in the panel's bottom edge, which has \[27\]
+    /// The footer that offers both stops sits in the panel's bottom edge, which has \[28\]
     #[test]
     fn the_footer_that_offers_both_stops_fits_the_narrowest_panel() {
         for inner in [40, 70, WIDEST] {
@@ -1015,7 +1019,7 @@ mod tests {
         crossterm::event::KeyEvent::new(code, mods)
     }
 
-    /// Which stop a key asks for: Ctrl+C and Esc keep the progress, Ctrl+D does not, \[28\]
+    /// Which stop a key asks for: Ctrl+C and Esc keep the progress, Ctrl+D does not, \[29\]
     #[test]
     fn a_stop_key_says_whether_to_keep_the_progress() {
         let ctrl = KeyModifiers::CONTROL;
@@ -1043,7 +1047,7 @@ mod tests {
         }
     }
 
-    /// And so does a per-track render's, whose rows differ from a normal \[29\]
+    /// And so does a per-track render's, whose rows differ from a normal \[30\]
     #[test]
     fn every_phase_of_a_per_track_render_draws_the_same_rectangle() {
         let labels = Labels { per_track: true, ..labels() };
@@ -1061,9 +1065,9 @@ mod tests {
             let all: Vec<String> = frame(&labels, &snap, &Rates::default(), &wide).iter().map(|l| style::plain(l)).collect();
             let all = all.join("\n");
             if phase == Phase::Rendering {
-                // [30]
-                assert!(all.contains(" 41.0%"), "{all}");
                 // [31]
+                assert!(all.contains(" 41.0%"), "{all}");
+                // [32]
                 assert!(all.contains("24.60\u{00D7} realtime"), "{all}");
                 assert!(all.contains("Tracks 1,234 of 50,000"), "{all}");
                 assert!(all.contains("256 tracks, 18 voices each"), "{all}");
@@ -1078,7 +1082,7 @@ mod tests {
         assert!(heights.iter().all(|&h| h == heights[0]), "{heights:?}");
     }
 
-    /// At its own width a per-track render's rows fit whole, with figures the \[32\]
+    /// At its own width a per-track render's rows fit whole, with figures the \[33\]
     #[test]
     fn a_per_track_render_fits_its_rows_at_its_width() {
         let labels = Labels { per_track: true, ..labels() };
@@ -1101,7 +1105,7 @@ mod tests {
         }
     }
 
-    /// Not a check: prints one frame per phase as plain text, to look at a \[33\]
+    /// Not a check: prints one frame per phase as plain text, to look at a \[34\]
     #[test]
     #[ignore = "prints frames to look at; asserts nothing"]
     fn preview_frames() {
@@ -1130,7 +1134,7 @@ mod tests {
         }
     }
 
-    /// A merlin job in a guided batch has its render's progress passed on to the \[34\]
+    /// A merlin job in a guided batch has its render's progress passed on to the \[35\]
     #[test]
     fn a_batch_passes_a_merlin_jobs_progress_to_its_monitor() {
         use kestrel::session::Observer as _;
@@ -1150,7 +1154,7 @@ mod tests {
         assert!(progress.is_cancelled(), "a stop on the monitor did not reach the job");
     }
 
-    /// What a terminal shows after the bytes `paint` writes: moves, clears and \[35\]
+    /// What a terminal shows after the bytes `paint` writes: moves, clears and \[36\]
     fn screen_after(bytes: &[u8], rows: usize) -> Vec<String> {
         let text = String::from_utf8_lossy(bytes);
         let mut grid: Vec<Vec<char>> = vec![Vec::new(); rows];
@@ -1193,7 +1197,7 @@ mod tests {
         (0..n).map(|i| vec![s(format!("{text} {i}"))]).collect()
     }
 
-    /// A frame that is shorter than the one before it leaves none of that one \[36\]
+    /// A frame that is shorter than the one before it leaves none of that one \[37\]
     #[test]
     fn a_shorter_frame_leaves_nothing_of_the_taller_one_before_it() {
         let mut screen = Screen { raw: false, size: (100, 40), top: 0, fresh: true, rows: 0, widest: 76 };

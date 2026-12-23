@@ -61,6 +61,7 @@ struct Done {
     notes_skipped: u64,
     voices_spawned: u64,
     peak_voices: u64,
+    peak_effective: u64,
     stolen: u64,
     dropped: u64,
     peak_level: f32,
@@ -80,6 +81,7 @@ impl Done {
             notes_skipped: self.notes_skipped,
             voices_spawned: self.voices_spawned,
             peak_voices: self.peak_voices,
+            peak_effective_voices: self.peak_effective,
             stolen: self.stolen,
             dropped: self.dropped,
             peak_level: self.peak_level,
@@ -98,6 +100,7 @@ impl Done {
             notes_skipped: s.notes_skipped,
             voices_spawned: s.voices_spawned,
             peak_voices: s.peak_voices,
+            peak_effective: s.peak_effective_voices,
             stolen: s.stolen,
             dropped: s.dropped,
             peak_level: s.peak_level,
@@ -281,6 +284,7 @@ struct Running<'a> {
     out: Option<Sink>,
     block: Vec<f32>,
     peak_voices: u64,
+    peak_effective: u64,
     t0: Instant,
     /// Its lane, which is its slot in `Progress`, and what it has reported.
     slot: usize,
@@ -300,6 +304,7 @@ impl<'a> Running<'a> {
             },
             block: vec![0.0f32; ctx.cfg.block_samples()],
             peak_voices: 0,
+            peak_effective: 0,
             t0: Instant::now(),
             slot,
             seen: Seen::default(),
@@ -325,6 +330,7 @@ impl<'a> Running<'a> {
             notes_skipped: d.notes_skipped,
             voices_spawned: d.voices_spawned,
             peak_voices: self.peak_voices,
+            peak_effective: self.peak_effective,
             stolen,
             dropped: d.dropped,
             peak_level: d.peak,
@@ -464,6 +470,7 @@ fn step_done(ctx: &Ctx, lane: &mut LaneBackend, slot: &mut Option<Running>) -> R
     ctx.progress.block(r.slot, &mut r.seen, r.stem, &r.driver, stats.stolen);
     ctx.check_stop();
     r.peak_voices = r.peak_voices.max(stats.active_voices);
+    r.peak_effective = r.peak_effective.max(stats.effective_voices);
     let last = !more || r.driver.stats.frames >= ctx.max_frames;
     if last || ctx.cancel.load(Ordering::Relaxed) {
         let r = slot.take().expect("matched above");
@@ -704,7 +711,7 @@ pub(crate) fn run(job: &Job, plan: Plan, preloaded: Option<Arc<Bank>>, obs: &mut
     let folder = job.out.join(&folder_name);
     let merge = spec.merge;
     let mut stems = Vec::with_capacity(keep.len());
-    for (&t, sel) in keep.iter().zip(scan.selections(&keep, spec.setup)?) {
+    for (&t, sel) in keep.iter().zip(scan.selections(&keep, spec.setup, cfg.edo31)?) {
         let info = &scan.tracks[t];
         let name = info.display_name();
         let file = tracks::stem_file_name(t, scan.tracks.len(), name.as_deref(), &spec.ext);
@@ -732,7 +739,7 @@ pub(crate) fn run(job: &Job, plan: Plan, preloaded: Option<Arc<Bank>>, obs: &mut
             [info.first_note.unwrap_or(0), info.last_note.or(info.first_note).unwrap_or(0)]
         })
         .collect();
-    let frames = scan.frames_at(&ends, cfg.sample_rate, cfg.tempo_timing);
+    let frames = scan.frames_at(&ends, cfg.sample_rate, cfg.timing());
     for (stem, f) in stems.iter_mut().zip(frames.chunks(2)) {
         let block = |frame: f64| frame.max(0.0) as u64 / cfg.block_frames as u64;
         stem.span = (block(f[0]), block(f[1]).max(block(f[0])));
@@ -936,6 +943,7 @@ pub(crate) fn run(job: &Job, plan: Plan, preloaded: Option<Arc<Bank>>, obs: &mut
         match spec.setup {
             tracks::SetupTracks::Apply => "applied",
             tracks::SetupTracks::Ignore => "ignored",
+            tracks::SetupTracks::Channel => "applied, with every track's controllers on the channels it plays",
         }
     );
     // [44]
@@ -949,7 +957,7 @@ pub(crate) fn run(job: &Job, plan: Plan, preloaded: Option<Arc<Bank>>, obs: &mut
         stem_cfg.clamp_output = false;
         stem_cfg.master_volume = 1.0;
         stem_cfg.dc_blocker = false;
-        let full = scan.duration(cfg.sample_rate, cfg.tempo_timing);
+        let full = scan.duration(cfg.sample_rate, cfg.timing());
         let secs = job.seconds.map_or(full, |s| s.min(full));
         log::info!(
             target: TARGET,
@@ -1023,7 +1031,7 @@ pub(crate) fn run(job: &Job, plan: Plan, preloaded: Option<Arc<Bank>>, obs: &mut
         .sum();
     let progress = Progress::new(slots);
     // Every track runs to where the file ends, or to --seconds.
-    let per_track = ((max_frames as f64).min(scan.duration(cfg.sample_rate, cfg.tempo_timing) * cfg.sample_rate as f64)
+    let per_track = ((max_frames as f64).min(scan.duration(cfg.sample_rate, cfg.timing()) * cfg.sample_rate as f64)
         / cfg.block_frames as f64)
         .ceil() as u64;
     // [47]
@@ -1043,7 +1051,7 @@ pub(crate) fn run(job: &Job, plan: Plan, preloaded: Option<Arc<Bank>>, obs: &mut
     }
     let length_secs = (per_track * cfg.block_frames as u64) as f64 / cfg.sample_rate as f64;
     // Every note the tracks hold, unless --seconds stops them short of some.
-    let cut = (max_frames as f64) < scan.duration(cfg.sample_rate, cfg.tempo_timing) * cfg.sample_rate as f64;
+    let cut = (max_frames as f64) < scan.duration(cfg.sample_rate, cfg.timing()) * cfg.sample_rate as f64;
     let notes_total: u64 = if cut { 0 } else { stems.iter().map(|s| s.notes).sum() };
     let report = || {
         let mut now: Vec<(usize, u64)> = progress
@@ -1210,6 +1218,7 @@ pub(crate) fn run(job: &Job, plan: Plan, preloaded: Option<Arc<Bank>>, obs: &mut
         notes_skipped: sum(|d| d.notes_skipped),
         voices_spawned: sum(|d| d.voices_spawned),
         peak_voices: done.iter().map(|d| d.peak_voices).max().unwrap_or(0),
+        peak_effective_voices: done.iter().map(|d| d.peak_effective).max().unwrap_or(0),
         stolen: sum(|d| d.stolen),
         dropped: sum(|d| d.dropped),
         peak_level: done.iter().map(|d| d.peak_level).fold(0.0, f32::max),
@@ -1327,7 +1336,7 @@ fn render_stem(ctx: &Ctx, stem: &Stem, slot: usize) -> Result<Done> {
         None => Some(Sink::create(&resume::partial_of(&stem.path), cfg, ctx.encoder, ctx.job.wav_format)?),
     };
     let mut block = vec![0.0f32; cfg.block_samples()];
-    let mut peak_voices = 0u64;
+    let (mut peak_voices, mut peak_effective) = (0u64, 0u64);
     let mut cancelled = false;
     let mut seen = Seen::default();
     // [53]
@@ -1335,6 +1344,7 @@ fn render_stem(ctx: &Ctx, stem: &Stem, slot: usize) -> Result<Done> {
         let more = driver.next_block(backend, &mut block)?;
         emit(ctx, stem, &mut out, &driver, &block)?;
         peak_voices = peak_voices.max(backend.stats().active_voices);
+        peak_effective = peak_effective.max(backend.stats().effective_voices);
         ctx.progress.block(slot, &mut seen, stem, &driver, backend.stats().stolen);
         ctx.check_stop();
         if !more || driver.stats.frames >= ctx.max_frames {
@@ -1362,6 +1372,7 @@ fn render_stem(ctx: &Ctx, stem: &Stem, slot: usize) -> Result<Done> {
         notes_skipped: d.notes_skipped,
         voices_spawned: d.voices_spawned,
         peak_voices,
+        peak_effective,
         stolen: backend.stats().stolen,
         dropped: d.dropped,
         peak_level: d.peak,
@@ -1374,7 +1385,7 @@ fn render_stem(ctx: &Ctx, stem: &Stem, slot: usize) -> Result<Done> {
 
 /// Say how much the stems will take and refuse to start a WAV render that \[54\]
 fn check_space(folder: &Path, scan: &TrackScan, stems: usize, cfg: &Config, job: &Job, ext: &str) -> Result<()> {
-    let secs = tracks::render_secs(scan, cfg.sample_rate, cfg.tempo_timing, job.seconds);
+    let secs = tracks::render_secs(scan, cfg.sample_rate, cfg.timing(), job.seconds);
     let (need, exact) = tracks::output_bytes(stems, secs, cfg.sample_rate, ext, job.wav_format == wav::SampleFormat::Float32);
     let mut probe = folder;
     while !probe.exists() {

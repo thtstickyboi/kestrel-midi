@@ -102,24 +102,39 @@
     /// The params row it reads, from its own variant, as it stood at the
     /// note-on.
 
-[13] src/merlin/bucket.rs:139
+[13] src/merlin/bucket.rs:136
+    /// For a note CC74 or CC71 moves under while it sounds: its channel's
+    /// filter group and its resting filter, which its bus is keyed by in place
+    /// of the note-on's coefficients. See `Config::merlin_km_filter`.
+
+[14] src/merlin/bucket.rs:140
+    /// Its attack and decay as CC73 and CC75 moved them under it, empty for
+    /// a note they did not (`kernel::EnvSched`).
+
+[15] src/merlin/bucket.rs:145
+/// A voice whose filter follows its channel's CC74 and CC71: the filter group
+/// (one more than its index in the render's filter curves), and the resting
+/// filter `[cutoff cents, resonance cB, the modulation envelope's reach below
+/// the cutoff]` (`keyrec::Layer::rest_filter`).
+
+[16] src/merlin/bucket.rs:156
     /// The command a record of this voice stands for, as merlin holds it once
     /// the per-note words that do not reach the sound are cleared.
 
-[14] src/merlin/bucket.rs:150
+[17] src/merlin/bucket.rs:167
 /// Clear what differs between copies of one note -- its id, its ordinal on the
 /// slot -- and the two words that only steer `apply_channel`, whose effect is
 /// already in the step and the gains. The glide byte above the id stays.
 
-[15] src/merlin/bucket.rs:172
+[18] src/merlin/bucket.rs:189
 /// A voice table key: the stripped command, compared and hashed by its bytes,
 /// and which installation of its variant slot it was struck under.
 
-[16] src/merlin/bucket.rs:195
+[19] src/merlin/bucket.rs:212
 /// `MerlinSynth`'s `VoiceKey`, which its promotion count is keyed on: the
 /// variant by index, not by generation, as merlin counts it.
 
-[17] src/merlin/bucket.rs:226
+[20] src/merlin/bucket.rs:243
 /// An order-free digest of a list of notes, copy by copy.
 ///
 /// Two independent 64-bit hashes of each copy, summed, so neither the order the
@@ -128,23 +143,23 @@
 /// [`strip_note`]), its start, its duration, its gain at the note-off and
 /// whether a CC120 cut it.
 
-[18] src/merlin/bucket.rs:294
+[21] src/merlin/bucket.rs:311
 /// Records a key's list holds in one sealed chunk: 160 KiB. A list grows by
 /// doubling up to this and then seals it, so what one push can allocate beyond
 /// the budget is bounded by one chunk rather than by a whole list doubling.
 /// Spills write a key whole, so this sets no write size.
 
-[19] src/merlin/bucket.rs:300
+[22] src/merlin/bucket.rs:317
 /// One key's records: on disk, then sealed in memory, then the open tail, which
 /// is also the order they were filed in.
 
-[20] src/merlin/bucket.rs:316
+[23] src/merlin/bucket.rs:333
 /// The spill file, shared by the store that writes it and the sealed windows
 /// that read it back. Every read and write names its position, so a window is
 /// read on one thread while the store appends on another. Removed when the last
 /// of them lets go.
 
-[21] src/merlin/bucket.rs:346
+[24] src/merlin/bucket.rs:363
 /// The records, one list per (window, key), inside one memory budget that
 /// covers the windows still being filed and the sealed ones their reader has
 /// not yet let go of.
@@ -154,156 +169,156 @@
 /// CPU reference, and the pass run alone -- everything is window 0, sealed only
 /// at the end, as the store first was.
 
-[22] src/merlin/bucket.rs:355
+[25] src/merlin/bucket.rs:372
     /// The windows not yet sealed, oldest first: `windows[i]` is window
     /// `base + i`.
 
-[23] src/merlin/bucket.rs:359
+[26] src/merlin/bucket.rs:376
     /// Record storage held in memory by the windows not yet sealed, as
     /// allocated rather than as filled.
 
-[24] src/merlin/bucket.rs:362
+[27] src/merlin/bucket.rs:379
     /// The same for sealed windows still held by their reader, which gives it
     /// back as each is dropped.
 
-[25] src/merlin/bucket.rs:387
+[28] src/merlin/bucket.rs:404
             // At least one chunk a key, or a budget too small to hold the
             // tails would spill on every push.
 
-[26] src/merlin/bucket.rs:406
+[29] src/merlin/bucket.rs:423
     /// What the budget covers now: the unsealed windows and the sealed ones
     /// still held.
 
-[27] src/merlin/bucket.rs:455
+[30] src/merlin/bucket.rs:472
     /// Write whole lists out, largest first, until a quarter of the budget is
     /// free again or nothing unsealed is left in memory. A list goes out whole
     /// -- sealed chunks, then the tail -- so its records stay in the order they
     /// were filed.
 
-[28] src/merlin/bucket.rs:463
+[31] src/merlin/bucket.rs:480
             // Ties to the oldest window and lowest key, so the choice is a
             // function of the records alone.
 
-[29] src/merlin/bucket.rs:519
+[32] src/merlin/bucket.rs:536
     /// Hand over the oldest open window, whole, to be read: everything filed
     /// into it so far, which the caller knows is everything it will get. If it
     /// would take the budget over, its own lists go to the spill file first.
 
-[30] src/merlin/bucket.rs:556
+[33] src/merlin/bucket.rs:573
     /// Records filed under `key` in the oldest open window: all of them,
     /// without windows.
 
-[31] src/merlin/bucket.rs:562
+[34] src/merlin/bucket.rs:579
     /// `key`'s records in the oldest open window -- all of them, without
     /// windows -- in the order they were filed; see `KeyList::records`.
 
-[32] src/merlin/bucket.rs:571
+[35] src/merlin/bucket.rs:588
     /// Hand `f` every record filed under `key` in the oldest open window, in
     /// the order they were filed, a chunk at a time.
 
-[33] src/merlin/bucket.rs:588
+[36] src/merlin/bucket.rs:605
     /// The records in the order they were filed, without copying what is in
     /// memory: the part on disk read into a buffer of its own, the sealed
     /// chunks and the tail borrowed. The spill file is read at positions, not
     /// through its cursor, so lists can be read side by side.
 
-[34] src/merlin/bucket.rs:596
+[37] src/merlin/bucket.rs:613
     /// Records `[lo, hi)` of the list, the same way: of what is on disk, only
     /// the part in that range is read.
 
-[35] src/merlin/bucket.rs:625
+[38] src/merlin/bucket.rs:642
 /// A window the pass has finished filing, handed whole to its reader: every
 /// record that reaches it, per key. What it holds in memory counts against the
 /// store's budget until it is dropped.
 
-[36] src/merlin/bucket.rs:659
+[39] src/merlin/bucket.rs:676
 /// One key's records, from `key_records`: what was on disk, then what is in
 /// memory, which is the order they were filed in.
 
-[37] src/merlin/bucket.rs:673
+[40] src/merlin/bucket.rs:690
 /// `buf.len()` bytes of `file` from `at`, without its cursor mattering, so
 /// several threads can read one file. (Windows' `seek_read` does move the
 /// cursor; nothing reads or writes the spill file through it.)
 
-[38] src/merlin/bucket.rs:748
+[41] src/merlin/bucket.rs:765
 /// Where the pass's wall clock goes, cumulative seconds.
 ///
 /// A clock read per call, never per note or per record: timing each push into
 /// the store was two reads a record, 124 M on the 44.75 M-note test file, and
 /// about 3 s of what it claimed to measure (2026-10-22).
 
-[39] src/merlin/bucket.rs:757
+[42] src/merlin/bucket.rs:774
     /// `resolve`: pairing note-offs and filing the records, spill writes
     /// included (the store times those on its own as well).
 
-[40] src/merlin/bucket.rs:783
+[43] src/merlin/bucket.rs:800
     /// The variant tables as installed, index minus one, and how many times
     /// each slot has been installed.
 
-[41] src/merlin/bucket.rs:789
+[44] src/merlin/bucket.rs:806
     /// The last two voice rows each slot found, newest first (`u32::MAX`
     /// empty): a slot mostly repeats them -- a note's layers, a key struck
     /// again at one velocity -- and a full compare is cheaper than hashing the
     /// key. `voice_of` only ever gains entries, so a hit is what it would say.
 
-[42] src/merlin/bucket.rs:795
+[45] src/merlin/bucket.rs:812
     /// Open runs per slot, oldest first: ordinal order, which is the order the
     /// slot's note-offs release them. Indexed by `gate_slot & SLOT_MASK`, and
     /// held whole per slot rather than as indices into one list, because a
     /// release then reads memory in order.
 
-[43] src/merlin/bucket.rs:808
+[46] src/merlin/bucket.rs:825
     /// Mirroring merlin for the gate: its promotion threshold, its head-cache
     /// ceiling in frames and its promotion counts.
 
-[44] src/merlin/bucket.rs:828
+[47] src/merlin/bucket.rs:845
     /// Filing by window, for the per-key render: the window's length in
     /// frames, `None` to keep everything in window 0.
 
-[45] src/merlin/bucket.rs:831
+[48] src/merlin/bucket.rs:848
     /// Each voice row's release tail as key-major plans it, its raw release
     /// held to `Shape::tail_cap`: how far a record reaches past its note-off.
 
-[46] src/merlin/bucket.rs:842
+[49] src/merlin/bucket.rs:859
 /// Frames past the last note's reach that key-major renders, for the bus
 /// filters to ring out.
 
-[47] src/merlin/bucket.rs:916
+[50] src/merlin/bucket.rs:933
     /// File by windows of `frames`, every window sealed once the file is read
     /// (`seal_all`), for the per-key render to take (`take_ready`). Nothing is
     /// sealed sooner: a key is rendered over the whole song, so its first
     /// window is no use before its last is filed, and until then the store's
     /// budget spills whatever list is largest, in any window.
 
-[48] src/merlin/bucket.rs:931
+[51] src/merlin/bucket.rs:948
     /// Where key-major's render ends: the last record's reach and the bus
     /// filters' ring-out.
 
-[49] src/merlin/bucket.rs:968
+[52] src/merlin/bucket.rs:985
     /// What merlin would plan, by [`NoteDigest`]. Only kept with
     /// `Config::merlin_digest`.
 
-[50] src/merlin/bucket.rs:974
+[53] src/merlin/bucket.rs:991
     /// Every note filed, as it was filed. Only kept with
     /// `Config::merlin_digest`, like the other: it costs a hash a record.
 
-[51] src/merlin/bucket.rs:1020
+[54] src/merlin/bucket.rs:1037
     /// `MerlinSynth::apply_channel`: the channel's bend into the step and its
     /// gains into the note's, from the row current at the note's own frame.
 
-[52] src/merlin/bucket.rs:1087
+[55] src/merlin/bucket.rs:1104
     /// `MerlinSynth::params_of`, and its fallback to the bank's row for a
     /// variant the driver named but never installed.
 
-[53] src/merlin/bucket.rs:1120
+[56] src/merlin/bucket.rs:1137
     /// The voice table row for a resolved command, made on first sight with
     /// its params captured.
 
-[54] src/merlin/bucket.rs:1156
+[57] src/merlin/bucket.rs:1173
     /// `MerlinSynth::open_block`'s part: which channels a CC120 cuts this
     /// block, where no run is folded.
 
-[55] src/merlin/bucket.rs:1174
+[58] src/merlin/bucket.rs:1191
     /// `MerlinSynth::fold_into_run`'s rule, on the voice row rather than the
     /// command -- the same voice is the same command but for its per-note
     /// words, and the slot and gains are compared here -- and found by looking
@@ -314,24 +329,24 @@
     /// Which run a copy joins changes how a slot's notes are grouped, never
     /// what any copy is, so the digests do not see it.
 
-[56] src/merlin/bucket.rs:1208
+[59] src/merlin/bucket.rs:1225
     /// `MerlinSynth::route`, for every note: none goes anywhere else, so the
     /// fallback's choice is only recorded, for the digest.
 
-[57] src/merlin/bucket.rs:1218
+[60] src/merlin/bucket.rs:1235
                 // Merlin sends a glide to its fallback when it has one, and
                 // otherwise convolves it with the glide stripped. The store
                 // keeps it the second way, flagged.
 
-[58] src/merlin/bucket.rs:1264
+[61] src/merlin/bucket.rs:1281
     /// File `count` copies of `o`, all released at `end`; `rel` is that frame
     /// inside this block, where the channel rows are read.
 
-[59] src/merlin/bucket.rs:1291
+[62] src/merlin/bucket.rs:1308
         // Every window the record reaches, as `plan_key` tests it: its note-off,
         // the steal fade, its release tail and one frame.
 
-[60] src/merlin/bucket.rs:1303
+[63] src/merlin/bucket.rs:1320
     /// `MerlinSynth::resolve`, visiting only the slots this block's gates
     /// release on: file what they release, from the front of each run, a
     /// release frame at a time.
@@ -341,25 +356,25 @@
     /// its runs are walked from the front and left at the first one past this
     /// block's count; every run behind that one is past it too.
 
-[61] src/merlin/bucket.rs:1324
+[64] src/merlin/bucket.rs:1341
             // A run left open in front of one released whole: only behind a
             // run whose note-off came before it was handed over, which
             // `release_frame` never releases, as merlin's never does.
 
-[62] src/merlin/bucket.rs:1352
+[65] src/merlin/bucket.rs:1369
         // Once a block: a run struck in it has been held at most a block, and
         // `held` is the same for every part of it.
 
-[63] src/merlin/bucket.rs:1362
+[66] src/merlin/bucket.rs:1379
     /// File what this block releases of one run, from its front, and say how
     /// many copies that was.
 
-[64] src/merlin/bucket.rs:1380
+[67] src/merlin/bucket.rs:1397
     /// Merlin's head-cache ceiling, for its digest only. A note merlin still
     /// holds past `--merlin-head-ms` is planned there at the ceiling,
     /// unreleased, and leaves its open list, so no later copy folds onto it.
     /// The store keeps the note to its real note-off.
 
-[65] src/merlin/bucket.rs:1541
+[68] src/merlin/bucket.rs:1558
     /// Outstanding while any run waits for its note-off, which keeps the
     /// driver going until the end-of-file release has paired every one.

@@ -11,31 +11,41 @@
 //! not derived from a `Config`.
 
 [2] src/config.rs:11
+/// `Config::coalesce_budget` by default: **512 MiB, the user's choice
+/// (2026-10-20)** over 2 GiB. A ceiling, not a reservation -- the look-ahead's
+/// queue is taken in chunks as a file needs it -- so it costs only the densest
+/// passages. Measured in the development notes, "The look-ahead by size".
+
+[3] src/config.rs:18
+/// The largest: 8 GiB keeps the look-ahead to `2^30` entries, which the low 32
+/// bits of a note-on's number in its waiting queue rely on.
+
+[4] src/config.rs:22
 /// Sample interpolation quality used by both the CPU reference and the GPU path.
 ///
 /// The GPU shader branches on this via a pipeline-overridable constant, so both
 /// backends must agree exactly for the null test to pass.
 
-[3] src/config.rs:50
+[5] src/config.rs:61
     /// Level falls by a constant number of dB per frame (multiplicative).
     /// This is what the SoundFont spec asks for.
 
-[4] src/config.rs:53
+[6] src/config.rs:64
     /// Level falls by a constant amount per frame (additive). Matches the
     /// "linear envelope" option XSynth exposes.
 
-[5] src/config.rs:68
+[7] src/config.rs:79
 /// What happens when a note-on arrives and the voice pool is full.
 ///
 /// Fixed once, on purpose. The rule must never depend on scheduling order,
 /// because that would make output non-reproducible.
 
-[6] src/config.rs:75
+[8] src/config.rs:86
     /// Kill the voices with the smallest note id, i.e. the ones that started
     /// earliest. Note ids are assigned by the host in event order, so this is
     /// a total order with no ties and is fully reproducible.
 
-[7] src/config.rs:81
+[9] src/config.rs:92
     /// Kill the voices with the lowest envelope level, which are the ones
     /// contributing least to the mix. Ties are broken by note id, so the
     /// victim set is still a total order with no ties and fully reproducible.
@@ -44,7 +54,7 @@
     /// mature, sounding ones and the survivors are whichever were struck most
     /// recently and are therefore still silent.
 
-[8] src/config.rs:91
+[10] src/config.rs:102
 /// Which of a saturated block's note-ons get admitted when they outnumber the
 /// free pool slots.
 ///
@@ -52,7 +62,7 @@
 /// oversubscribed file dropping dominates stealing by an order of magnitude,
 /// so this is the rule that decides most of what is heard.
 
-[9] src/config.rs:100
+[11] src/config.rs:111
     /// Rank by `voice::admit_key`: opening amplitude on a logarithmic scale,
     /// with a scrambled candidate index as a tiebreak. Spends the budget on
     /// the notes that are audible rather than on whichever ones happened to
@@ -62,11 +72,11 @@
     /// used to be, and it was the largest source of block-rate pumping in the
     /// renderer. See `voice::admit_key`.
 
-[10] src/config.rs:109
+[12] src/config.rs:120
     /// Thin the block evenly by event position, ignoring what each note is.
     /// The behaviour before ranking existed; kept for comparing against it.
 
-[11] src/config.rs:115
+[13] src/config.rs:126
     /// How many of `queued` note-ons a block can admit, given `live` voices
     /// already in the pool.
     ///
@@ -76,45 +86,45 @@
     /// ranked, partition long and the work is wasted. Kept here so the three
     /// call sites cannot drift apart.
 
-[12] src/config.rs:165
+[14] src/config.rs:176
     /// The convolution backend. Offline only, and see
     /// the development notes for what it does and does not
     /// do yet -- notably it has no head correction, so long notes are wrong.
 
-[13] src/config.rs:173
+[15] src/config.rs:184
     /// Optional analytic sample rotation (`--phase-mode analytic`, contributed
     /// by @DixelU). Baseline by default, and baseline allocates nothing for it.
 
-[14] src/config.rs:177
+[16] src/config.rs:188
     // ---- stream ----------------------------------------------------------
     /// Output sample rate in Hz.
 
-[15] src/config.rs:180
+[17] src/config.rs:191
     /// Output channel count. Only 2 is implemented; kept here so the constant
     /// never gets hardcoded at a call site.
 
-[16] src/config.rs:184
+[18] src/config.rs:195
     // ---- block scheduling ------------------------------------------------
     /// Frames rendered per dispatch. At 48 kHz, 4096 frames is about 85 ms,
     /// which makes per-block dispatch overhead irrelevant.
 
-[17] src/config.rs:188
+[19] src/config.rs:199
     /// Frames handled per workgroup reduction step inside the render shader.
     /// `block_frames` must be a multiple of this.
 
-[18] src/config.rs:191
+[20] src/config.rs:202
     /// Frames between note-off gate checks, and so the granularity of a
     /// note-off. Must be a multiple of `reduce_tile`. Every voice reads one
     /// gate entry per gate tile, which measured 6.8 ms per block at a million
     /// voices when it was tied to the reduce tile; at 32 frames the check
     /// costs a quarter of that and a note still releases within 0.7 ms.
 
-[19] src/config.rs:199
+[21] src/config.rs:210
     /// Upper bound on workgroups dispatched by the render pass. Voices beyond
     /// `max_render_workgroups * workgroup_size` are handled by looping inside
     /// the shader. This directly sizes the partial-sum buffer.
 
-[20] src/config.rs:203
+[22] src/config.rs:214
     /// The most voices one submission to the device renders, to start from. A
     /// block that covers more goes up as several submissions, its render pass
     /// split by workgroup range and a batch's lanes split between them.
@@ -139,7 +149,7 @@
     /// 4,194,304 a part is about 0.46 s on that card, four times under
     /// Windows' limit.
 
-[21] src/config.rs:227
+[23] src/config.rs:238
     /// Upper bound on the grid taken by every *per-voice* pass: spawn, steal
     /// selection, compaction, and the radix sort. All of them grid-stride over
     /// the pool, so this decides how many workgroups walk it and never what
@@ -149,22 +159,22 @@
     /// way. Only the tests set it, to force the striding path on a pool small
     /// enough to fit on a test machine.
 
-[22] src/config.rs:237
+[24] src/config.rs:248
     // ---- voice pool ------------------------------------------------------
     /// Hard ceiling on concurrent voices.
 
-[23] src/config.rs:240
+[25] src/config.rs:251
     /// Voices per (channel, key) note-on. SoundFont layers spawn one voice
     /// each; this caps runaway presets.
 
-[24] src/config.rs:246
+[26] src/config.rs:257
     /// Note-ons quieter than this are not rendered at all. Each is skipped on
     /// the host before it is previewed or offered to admission, together with
     /// the note-off that pairs with it, so the render is the render of the
     /// file with those notes taken out. 0, the default, keeps every note;
     /// velocity 0 is a note-off and never reaches this.
 
-[25] src/config.rs:252
+[27] src/config.rs:263
     /// Hold notes to BASSMIDI's 4 ms envelope grid: a note-off takes effect at
     /// the voice's first grid point at or after it, and a release shorter
     /// than a step fades over one step. See `env_step_frames`. Off by default,
@@ -173,28 +183,44 @@
     /// BASSMIDI sounding notes shorter than 4 ms, such as audio encoded as
     /// one-sample notes, which render silent without it.
 
-[26] src/config.rs:260
+[28] src/config.rs:271
+    /// With `note_grid`: a note whose note-off is on its note-on's own frame is
+    /// heard, as a note of one frame, where it otherwise never sounds. BASSMIDI
+    /// plays such a note through the first step of its attack and lets it go,
+    /// from its file player and from events sent live alike, unless the release
+    /// is over within a step (measured 2026-12-23). `--rts` turns both on: at 60
+    /// frames a second most of a black MIDI's notes start and end in one frame.
+
+[29] src/config.rs:278
     /// How a tempo change moves the clock: BASSMIDI's file player (the
     /// default), or the tempo map exactly, as OmniConverter plays it. They part
     /// only where a change falls between two samples. See `midi::TempoClock`.
 
-[27] src/config.rs:264
+[30] src/config.rs:282
+    /// Deliver events as a realtime player would, a video frame's worth at a
+    /// time (`--rts`). `None`, the default, plays every event at its own time.
+    /// Without `instant_notes`, every note that starts and ends inside one frame
+    /// is silent. Not for merlin, by the user's decision (2026-12-23);
+    /// `session::plan` refuses the two together. See `rts`.
+
+[31] src/config.rs:288
     /// Play the file as the 31-EDO template writes it: note keys read as
     /// 0 to 255, one step of 31 each, and played on three tuned channels.
     /// Off unless asked, but a render turns it on for a file that has a note key
-    /// over 127 (`session::detect_31edo`), since such a key would otherwise be
-    /// masked to seven bits and the file be the wrong notes -- which is what
-    /// BASSMIDI does with it. `--31edo` is for a template file that has none in the
-    /// part that is looked at. See `edo31`.
+    /// over 127 and a scale/octave tuning message (`session::detect_31edo`), since
+    /// such a key would otherwise be masked to seven bits and the file be the
+    /// wrong notes -- which is what BASSMIDI does with it. A key over 127 with no
+    /// tuning message is masked, as BASSMIDI masks it. `--31edo` is for a template
+    /// file that has neither in the part that is looked at. See `edo31`.
 
-[28] src/config.rs:272
+[32] src/config.rs:297
     /// A tuning that gives every key a pitch of its own: see `tuning`. `None` is
     /// 12-tone, and then nothing is changed. Not for drum parts. **For a program
     /// that uses the library: no command-line flag sets it.** `--edo`, `--scala`,
     /// `--kbm` and `--tuning-ref` were retired before 1.3.0 shipped, because the only
     /// files played are written for the 31-EDO template.
 
-[29] src/config.rs:278
+[33] src/config.rs:303
     /// Apply MIDI Tuning Standard single-note tuning changes and bulk dumps, which
     /// retune individual keys from the file's own messages. **Off, and no command-line
     /// flag turns it on** (`--mts-notes` was retired before 1.3.0 shipped): BASSMIDI
@@ -202,7 +228,7 @@
     /// renders untuned there and here. The scale/octave form, which BASSMIDI reads, is
     /// always read.
 
-[30] src/config.rs:285
+[34] src/config.rs:310
     /// Admission candidates one block may hold before they are thinned.
     ///
     /// Admission cannot choose until a block's last note-on is in, so every
@@ -219,7 +245,7 @@
     /// (98.5M note-ons), and it never counts for less than twice
     /// `pool_slots()`, so thinning cannot starve admission.
 
-[31] src/config.rs:301
+[35] src/config.rs:326
     /// Build a pool-less backend's (merlin's) spawn commands for the next
     /// block on the thread that prepares it, while the backend finishes the
     /// current one, rather than on the render thread once it is committed.
@@ -233,7 +259,7 @@
     /// and would duplicate gigabytes on a file whose densest block holds
     /// hundreds of millions of note-ons.
 
-[32] src/config.rs:314
+[36] src/config.rs:339
     /// Duplicate-note coalescing: note-ons that would build voices identical
     /// in everything but their gain build one, at the summed gain. **Off by
     /// default**, and turning it on by default is the user's decision after a
@@ -242,14 +268,36 @@
     /// means and how a note-on's release is known before its note-off arrives;
     /// the development notes have the brief.
 
-[33] src/config.rs:322
-    /// How many note-ons the coalescing look-ahead reads past one whose release
-    /// it is still waiting for, before it gives up and renders that one
-    /// unmerged. Bounds the look-ahead's memory at 16 bytes a note-on, so 64 MiB
-    /// at the default; it changes which notes merge, never whether a merge is
-    /// right. A function of the file alone, so the same on every run.
+[37] src/config.rs:347
+    /// Under `coalesce`, let note-ons that differ only in when they end share a
+    /// voice too, where their regions sustain at full level. See
+    /// `merge_lengths` and `coalesce`, "Different lengths".
 
-[34] src/config.rs:328
+[38] src/config.rs:351
+    /// Under `coalesce`, let note-ons that end together share a voice at different
+    /// velocities, where a region's filter does not follow the velocity. See
+    /// `coalesce`, "Different velocities".
+
+[39] src/config.rs:355
+    /// Under `coalesce`, let note-ons of different channels share a voice, where the
+    /// channels' controllers agree until the sound is gone. See `coalesce`, "Across
+    /// channels".
+
+[40] src/config.rs:359
+    /// Under `coalesce`, let a voice that stands for many note-ons be as hard to
+    /// steal as it is loud: its level counts times that many in the steal key, up to
+    /// `voice::STEAL_CAP`. Only `StealRule::Quietest` reads it.
+
+[41] src/config.rs:363
+    /// Bytes the coalescing look-ahead may hold -- 8 for each note-on read and
+    /// not yet handed to the drain, 12 more for each run of identical ones
+    /// waiting for its release, 16 for each `coalesce_channels` holds back -- before it gives up on the oldest one it is still waiting for and renders
+    /// that one unmerged. **By size, not by note count**, decided by the user
+    /// 2026-10-17. It changes which notes merge, never whether a merge is right,
+    /// and it is a function of the file alone, so the same on every run and
+    /// after a resume. `COALESCE_BUDGET_MIN` to `COALESCE_BUDGET_MAX`.
+
+[42] src/config.rs:371
     /// Threads beside the drain's own that read the MIDI file for it
     /// (the development notes). **0 reads everything on the drain's thread**, as
     /// every render did before 2026-10-16. Any other number N puts the
@@ -260,7 +308,7 @@
     /// and at most N. The output is the same bytes on any number: what is
     /// read ahead is a function of the file alone.
 
-[35] src/config.rs:338
+[43] src/config.rs:381
     /// Tracks one worker merges before a reading of the file gets another
     /// (`drain_threads`). 8,192, set 2026-10-20 from a sweep on the user's
     /// 16-thread laptop (the development notes, "Checked on real material"): one
@@ -271,7 +319,7 @@
     /// set on four cores, which gave 3 to 5 workers to files that ran 7-15%
     /// faster on one.
 
-[36] src/config.rs:348
+[44] src/config.rs:391
     /// Threads that build a block's admitted voices, `Driver::materialise`.
     /// The output is the same bytes on any number: each thread builds its own
     /// runs of candidates into their own places in the list.
@@ -284,7 +332,7 @@
     /// measured the same. A per-track render sets 1, because its tracks
     /// already run on `--track-jobs` threads.
 
-[37] src/config.rs:360
+[45] src/config.rs:403
     /// The most spawn commands the driver builds at once for a backend that
     /// takes a block in parts (`Backend::spawn_parts`, merlin). A block with
     /// more is built and handed over this many at a time, so the commands of
@@ -292,7 +340,7 @@
     /// default holds ~100 MiB. A block with fewer goes as one, as it always did.
     /// The output does not depend on it.
 
-[38] src/config.rs:367
+[46] src/config.rs:410
     /// Ceiling on how much of the pool one block may steal, in percent.
     ///
     /// Without this, a block whose note-ons outnumber the pool steals *every*
@@ -312,7 +360,7 @@
     /// sample regions and therefore sorts worse. The development notes have
     /// both curves.
 
-[39] src/config.rs:386
+[47] src/config.rs:429
     /// Frames a stolen voice fades over instead of being cut.
     ///
     /// A steal used to take effect at frame zero for every victim at once,
@@ -323,28 +371,36 @@
     /// has to be back under `max_voices` by the end of the block and a
     /// release rate read from the region could take arbitrarily long.
 
-[40] src/config.rs:396
+[48] src/config.rs:439
     /// Re-sort the voice pool by (region, envelope stage, phase) during
     /// compaction. This is the single biggest performance lever in the whole
     /// renderer and it is nearly free, because compaction already has to copy
     /// the pool. Off only for measuring what it buys.
 
-[41] src/config.rs:401
+[49] src/config.rs:444
     /// Skip the device for a block in which no voice is alive and none is
     /// admitted, writing its zeros on the host instead. The output is the same
     /// bytes either way -- such a block renders exact zeros -- and the limiter
     /// still runs over it, so its lookahead drains as it would. Off only to
     /// check that it is.
 
-[42] src/config.rs:412
+[50] src/config.rs:455
     /// Envelope level below which a releasing voice is considered dead.
     /// -100 dB by default.
 
-[43] src/config.rs:415
+[51] src/config.rs:458
     /// Enable the per-voice low-pass filter. SoundFonts that leave the cutoff
-    /// at its default (13500 cents) bypass it anyway.
+    /// at its default (13500 cents) bypass it anyway. Off, nothing is
+    /// filtered, CC71 and CC74 included; `font_filter` is the one a render
+    /// offers.
 
-[44] src/config.rs:418
+[52] src/config.rs:463
+    /// Use the filter the soundfont asks for: its cutoff, resonance, velocity
+    /// tracking and modulation envelope to the cutoff. Off (`--no-filter`),
+    /// every region plays as if its file named no filter, and CC71 and CC74
+    /// still work, from fully open. Read when the bank is built.
+
+[53] src/config.rs:468
     /// `--volume` as a factor: 1 leaves the output as it is.
     ///
     /// Applied by `limiter::OutputStage`, not per voice, in two parts. At or
@@ -358,7 +414,7 @@
     /// still peaked at the ceiling: it eased the limiting rather than lowering
     /// the file. It also made the loaded bank depend on it.
 
-[45] src/config.rs:431
+[54] src/config.rs:481
     /// High-pass the mix ahead of the limiter, removing the sub-audio
     /// pedestal a high voice count builds up.
     ///
@@ -367,16 +423,17 @@
     /// high count the mix carries a large offset and a slow swell, and the
     /// limiter spends its headroom holding them down: in the densest passage
     /// tested, 92.1% of the energy was below 10 Hz with a dark, filtered
-    /// library and 38.2% with a sampled piano (2026-08-23). Off by default,
-    /// because it changes the bytes of every render it is on for.
+    /// library and 38.2% with a sampled piano (2026-08-23). On for every render from the command
+    /// line, the guided renderer and the API since 2026-12-23. Off here, for
+    /// library callers and tests, as the balanced limiter and coalescing are.
 
-[46] src/config.rs:444
+[55] src/config.rs:495
     /// How many copies of the params table the sound controllers CC71-CC75 may
     /// build. Each is a full rebuild of the table, so this trades host and
     /// device memory for how finely a file can sweep those controllers; past
     /// the cap a channel reuses the nearest copy it already has.
 
-[47] src/config.rs:451
+[56] src/config.rs:502
     /// Which limiter runs. **A render from the command line, the guided
     /// renderer or the API gets `Balanced`**, because that is what `--limiter`
     /// defaults to; `Config::default()` keeps `Brickwall`, for library callers
@@ -391,16 +448,16 @@
     /// ships, kept for level-matching against BASS and XSynth but deprecated
     /// for rendering.
 
-[48] src/config.rs:465
+[57] src/config.rs:516
     /// What `LimiterMode::Balanced` is tuned to. A preset with no flags: it
     /// is here so that the numbers sit with the other tunables.
 
-[49] src/config.rs:472
+[58] src/config.rs:523
     /// Brickwall release in milliseconds. Short keeps the material after a
     /// transient at full level; too short modulates the gain at audio rate on
     /// sustained loud material, which is its own distortion.
 
-[50] src/config.rs:476
+[59] src/config.rs:527
     /// Time constant of the brickwall's sustained stage, in milliseconds.
     ///
     /// A single release time has to choose between pumping, if it is long, and
@@ -417,7 +474,7 @@
     /// the development notes and the README. Kept because material with real transients
     /// is a different question.
 
-[51] src/config.rs:492
+[60] src/config.rs:543
     /// How long the brickwall keeps its gain, in milliseconds, after the
     /// requirement last reached it, before it lets go. A steady low note makes
     /// the requirement dip at each peak and recover between them, and a release
@@ -425,22 +482,22 @@
     /// distortion at 30 Hz. 20 ms covers the lowest piano note with margin; 0 is
     /// the limiter as it was before the hold, exactly.
 
-[52] src/config.rs:499
+[61] src/config.rs:550
     /// Detect inter-sample peaks by 4x oversampling rather than looking at the
     /// samples alone. Costs a little; catches overshoot that a sample-peak
     /// limiter lets through.
 
-[53] src/config.rs:507
+[62] src/config.rs:558
     // ---- sample pool -----------------------------------------------------
     /// Resample every sample to a single rate at load time. When false, the
     /// per-sample rate ratio is folded into
     /// the phase step instead, which is lossless but leaves the pool mixed-rate.
 
-[54] src/config.rs:512
+[63] src/config.rs:563
     /// Soft ceiling on sample-pool bytes on the device. When the pool does not
     /// fit, its rate is halved until it does rather than failing outright.
 
-[55] src/config.rs:515
+[64] src/config.rs:566
     /// The most bytes of the sample pool one device buffer holds; 0, the
     /// default, is as much as the adapter binds to a shader. A pool bigger
     /// than that is split across up to `gpu::POOL_PARTS_MAX` buffers (1.2.3).
@@ -448,7 +505,7 @@
     /// Set lower only to make a small pool split, which is how the split is
     /// tested against the single buffer it must match byte for byte.
 
-[56] src/config.rs:523
+[65] src/config.rs:574
     // ---- numerics --------------------------------------------------------
     /// Clamp the final mix into [-1, 1] as the last step of every block.
     ///
@@ -459,7 +516,7 @@
     /// [-1, 1] exactly, so clamping there destroys the measurement rather
     /// than protecting anything. The CLI turns it off for exactly that pair.
 
-[57] src/config.rs:534
+[66] src/config.rs:585
     /// Ramp channel gain across a gate tile instead of stepping it.
     ///
     /// Channel volume and expression are published once per gate tile and were
@@ -477,7 +534,7 @@
     ///
     /// Off restores the stepped behaviour exactly, for A/B and for reverting.
 
-[58] src/config.rs:552
+[67] src/config.rs:603
     /// Ramp biquad coefficients across a gate tile instead of switching them.
     ///
     /// CC71 and CC74 move the filter, and a voice re-reads its coefficients
@@ -495,7 +552,7 @@
     /// Off restores the instant switch exactly. Independent of
     /// [`Config::gain_ramp`] so the two can be reverted separately.
 
-[59] src/config.rs:570
+[68] src/config.rs:621
     /// Evaluate SF2 vibrato and tremolo LFOs.
     ///
     /// Real General MIDI sets lean on these: the font behind the Microsoft GS
@@ -504,7 +561,7 @@
     /// the pre-0.2.5 behaviour, which is also the cheapest path: the whole
     /// evaluation compiles away.
 
-[60] src/config.rs:579
+[69] src/config.rs:630
     /// Evaluate the SF2 modulation envelope and its pitch and filter
     /// destinations.
     ///
@@ -516,7 +573,7 @@
     /// cheapest path -- the evaluation compiles away and the voice pool drops
     /// its release-age field.
 
-[61] src/config.rs:591
+[70] src/config.rs:642
     /// Use Kahan compensation for the per-thread partial sums in the reduce
     /// pass.
     ///
@@ -527,7 +584,7 @@
     /// test still shows error with the tree in place. It does not change
     /// determinism either way: the order is fixed in both branches.
 
-[62] src/config.rs:601
+[71] src/config.rs:652
     /// The most render workgroups a block may have for the reduce pass to give
     /// each output sample a thread, rather than a workgroup. It makes no
     /// difference to a byte -- the thread does the workgroup's adds in the
@@ -536,14 +593,14 @@
     /// a per-track render of thin stems waits for. Held to the workgroup size
     /// and to 256. 0 turns it off, which the tests use to compare the two.
 
-[63] src/config.rs:611
+[72] src/config.rs:662
     /// Compile the shaders without naga's automatic bounds clamps and loop
     /// bounding counters. Every index in the shaders comes from a count the
     /// host controls, so the clamps are dead weight, but turning them off
     /// means a bug becomes an out-of-bounds access rather than a clamped one.
     /// Off by default; measure before turning it on.
 
-[64] src/config.rs:618
+[73] src/config.rs:669
     // ---- merlin, the convolution backend ---------------------------------
     //
     // See the development notes. These only bite when the
@@ -567,11 +624,11 @@
     /// region whose release is longer. It is a memory lever, and the ring costs
     /// `buses * lags * bins * 8 B` -- 4.2 MB per partition at 256 buses.
 
-[65] src/config.rs:643
+[74] src/config.rs:694
     /// Reference points per release span. Ten is the development notes section 3b's
     /// ~10 dB dynamic-range cap; fewer is cheaper and less accurate.
 
-[66] src/config.rs:646
+[75] src/config.rs:697
     /// Ceiling on distinct entries -- `(waveform, release reference)` pairs --
     /// merlin will hand out ids for.
     ///
@@ -587,7 +644,7 @@
     /// that: a standing bend is a resample and does not collapse, so one test
     /// file goes from 3,252 distinct entries to 99,270 when bend is exact.*
 
-[67] src/config.rs:661
+[76] src/config.rs:712
     /// Ceiling on distinct cached **waveforms**, which is not the same number
     /// and is much smaller: a waveform's release buckets share it. Both test
     /// files come to 512 waveforms against 2,718 and 2,924 entries.
@@ -597,7 +654,7 @@
     /// ceiling, which was a 4x overcharge on the one buffer whose length is the
     /// longest note merlin can render.
 
-[68] src/config.rs:670
+[77] src/config.rs:721
     /// Kernel cache budget in MiB. **Zero derives it** from the entry ceiling
     /// and the mean release tail, which is what a bucket-0 entry costs.
     ///
@@ -606,7 +663,7 @@
     /// same entry count can want very different amounts. One storage binding
     /// caps this at 2 GiB on this adapter whatever is asked for.
 
-[69] src/config.rs:678
+[78] src/config.rs:729
     /// **Host** budget for cached sustain renders, in MiB.
     ///
     /// Not the same cache as `merlin_cache_mb`, which is the device's kernel
@@ -627,7 +684,7 @@
     /// Zero means no limit, which is the pre-2026-09-09 behaviour and is kept
     /// only for measuring what the budget costs.
 
-[70] src/config.rs:698
+[79] src/config.rs:749
     /// Render merlin's sustain waveforms -- what its kernels and head rows are
     /// cut from -- on the device, many at a time, through the per-voice render
     /// pass (`merlin::gpubuild`), rather than one at a time on a core with
@@ -641,7 +698,7 @@
     /// as one thread walking through time, and a block's batch is a handful of
     /// voices, so the device waits on latency, not work. See the development notes.
 
-[71] src/config.rs:711
+[80] src/config.rs:762
     /// Notes a waveform must be asked for before merlin builds it a kernel.
     /// Everything below the threshold renders on the ordinary per-voice path.
     ///
@@ -668,7 +725,7 @@
     /// before this existed and is what a null test against the pure convolution
     /// path wants.
 
-[72] src/config.rs:737
+[81] src/config.rs:788
     /// Count what the per-entry tail correction for CC7 would cost, and report
     /// it at the end without changing a sample.
     ///
@@ -679,7 +736,7 @@
     /// gain moves, which nothing measured -- this measures it. Off by default;
     /// it costs a hash per impulse.
 
-[73] src/config.rs:749
+[82] src/config.rs:800
     /// Pretend one storage binding holds only this many KiB. **Zero means the
     /// adapter's own limit**, which is what a render uses.
     ///
@@ -695,7 +752,7 @@
     /// and a claim like that needs a test rather than an argument. See
     /// `tests/merlin_chunked_scatter.rs`.
 
-[74] src/config.rs:764
+[83] src/config.rs:815
     /// Ceiling on firing *rows* in one partition step.
     ///
     /// Not the same as the entry count, and larger: the firing list is grouped
@@ -703,7 +760,7 @@
     /// A 35 s passage of one test file fires 3,024 rows against 2,346 distinct
     /// entries.
 
-[75] src/config.rs:771
+[84] src/config.rs:822
     /// Distinct biquads merlin will hold, each owning two output buses.
     ///
     /// the development notes section 3(c): velocity's cutoff is an LTI filter, so it
@@ -728,7 +785,7 @@
     ///
     /// Non-zero pins the count, allocated up front and refused past.
 
-[76] src/config.rs:795
+[85] src/config.rs:846
     /// Frames of the sustaining waveform cached per distinct waveform, for the
     /// head correction. **Zero means ten seconds.**
     ///
@@ -752,7 +809,7 @@
     /// The cost is `merlin_max_waves * frames * 4 B`: 1.37 GiB at the defaults,
     /// which fits one storage binding.
 
-[77] src/config.rs:818
+[86] src/config.rs:869
     /// Round channel bend to this many cents before it reaches the cache key.
     /// **Zero is exact**, and is the default.
     ///
@@ -769,7 +826,7 @@
     /// it is zero, which is why the default is zero rather than the 5 cents
     /// section 10 measured with.
 
-[78] src/config.rs:834
+[87] src/config.rs:885
     /// Round each filter's cutoff to a grid of this many cents before it picks
     /// its bus in key-major merlin. **Zero is exact**, and is the default.
     ///
@@ -780,12 +837,12 @@
     /// at most about `w / 200` dB off above the cutoff, so a null test measures
     /// this knob rather than the render unless it is zero.
 
-[79] src/config.rs:844
+[88] src/config.rs:895
     /// Key-major merlin's bucket pass in place of merlin: every note filed by
     /// key with its length, nothing rendered, silence written. See
     /// `merlin::bucket`. A diagnostic until key-major renders.
 
-[80] src/config.rs:848
+[89] src/config.rs:899
     /// Key-major merlin in place of time-major merlin: every key rendered over
     /// the whole song into one master. Off here, as `Config::default()` is for
     /// library callers and tests; the command line's `--backend merlin` turns
@@ -794,111 +851,183 @@
     /// (`merlin::keymajor`), the oracle the device is nulled against, so short
     /// files only.
 
-[81] src/config.rs:856
+[90] src/config.rs:907
     /// Key-major on the device (`merlin::kmgpu`): the convolution, the heads,
     /// the biquads and the mix, where the reference adds every kernel frame on
     /// the host.
 
-[82] src/config.rs:860
+[91] src/config.rs:911
     /// With `merlin_key_major_gpu`: the records come from merlin's own MIDI
     /// front end (`merlin::keyparse`, `merlin::keyrec`), key group by key
     /// group, with no driver, bucket store or spill. Without it, from the
     /// driver and the bucket store, the oracle for the parser.
 
-[83] src/config.rs:865
+[92] src/config.rs:916
     /// On the device, a (block, entry) pair with fewer impulses than this is
     /// added in the time domain instead of transformed. Zero transforms every
     /// pair; `u32::MAX` adds every one directly. Either way the result is the
     /// same convolution, rounded differently.
 
-[84] src/config.rs:870
+[93] src/config.rs:921
     /// Frames of a sustain segment on the device, rounded up to a partition.
     /// A still note's body is played by kernels this long, one impulse each,
     /// as far as it holds whole ones, where the head would read it a frame at
     /// a time for every note sounding. Zero leaves every body on its head.
 
-[85] src/config.rs:875
+[94] src/config.rs:926
     /// Frames of sustains one pool on the device holds. Past it a key's windows
     /// take another pool, and a window that alone needs more is read through
     /// several, cut by waveform. Changes what is held, and the bits of a window
     /// that is cut, by rounding.
 
-[86] src/config.rs:880
+[95] src/config.rs:931
     /// Records of a key planned at once, past which the rest wait for the
     /// packing thread. Changes what is held, not what is rendered.
 
-[87] src/config.rs:883
+[96] src/config.rs:934
     /// The most of one key's records in one plan of the parsed render. A
     /// window denser than this is planned in slices.
 
-[88] src/config.rs:886
+[97] src/config.rs:937
     /// The longest window of the per-key render, in frames. Zero is the most
     /// the render takes on its own. Never below the carry.
 
-[89] src/config.rs:889
+[98] src/config.rs:940
     /// Note-ons of one key past which it comes from the parser a part at a
     /// time, so its windows go on as its notes are released. Changes what is
     /// held, not what is rendered.
 
-[90] src/config.rs:895
+[99] src/config.rs:946
     /// Records of a streamed key held in memory, past which those its windows
     /// cannot take yet go to disk.
 
-[91] src/config.rs:898
+[100] src/config.rs:949
     /// Controllers the key parser holds in memory, past which they go to disk
     /// in sorted runs. Changes what is held, not what is rendered.
 
-[92] src/config.rs:901
+[101] src/config.rs:952
     /// Merlin refuses a MIDI file of this many bytes or more, before anything
     /// is loaded. Above what has been rendered and measured, a render's toll on
     /// the disk and on power is not something to find out by accident.
 
-[93] src/config.rs:905
+[102] src/config.rs:956
     /// Bytes of prepared windows merlin's packing thread may have handed the
     /// device's thread and not yet had put. Changes how far ahead the host
     /// works, nothing that is rendered.
 
-[94] src/config.rs:909
+[103] src/config.rs:960
+    /// What one run of a key's buses may take before the records of the buses
+    /// it has no room for go in runs of their own after it
+    /// (`keymajor::SPLIT_BYTES`). Zero is that default, 2,047 MiB; tests lower
+    /// it to split a small file.
+
+[104] src/config.rs:965
     /// For tests: the device's thread fails at its Nth window, to see what the
     /// rest of the render does when it does. Zero, never.
 
-[95] src/config.rs:912
+[105] src/config.rs:968
     /// Events a worker of merlin's pre-pass reads before it tells the render
     /// how far it has got, counts its note-ons toward the limit and looks to see
     /// whether it was stopped. Changes how soon a stop is heard, nothing else.
 
-[96] src/config.rs:916
+[106] src/config.rs:972
     /// Merlin refuses a file of more note-ons than this. The pre-pass counts
     /// them and stops as soon as it is past.
 
-[97] src/config.rs:919
+[107] src/config.rs:975
     /// Bytes the key store leaves free on its disk. It stops there and the
     /// parser reads the file a group at a time, rather than fill the disk.
 
-[98] src/config.rs:922
+[108] src/config.rs:978
     /// Notes a bend moves under follow it: each channel's are rendered unbent
     /// in warped time, a pass of their own for each key, and read back at the
     /// bend's speed, so their envelopes stretch with it. Off, a note keeps the
     /// bend it was struck with.
 
-[99] src/config.rs:927
+[109] src/config.rs:983
+    /// Notes a channel's gain (CC7, CC10, CC11, CC67 and their fine halves)
+    /// moves under follow it: each channel's are rendered at unity channel
+    /// gain, a pass of their own for each key, and the pass is multiplied by
+    /// the channel's gain as the per-voice backend ramps it, a gate tile at a
+    /// time. Off, a note keeps the gain it was struck with and its tail the
+    /// gain it was released at.
+
+[110] src/config.rs:990
+    /// The channel LFOs (CC1 and CC33, CC76, CC77, CC92) move what they move
+    /// under, as `Driver::apply_modulation` lays them over the channel: vibrato
+    /// through the bend clock (`merlin_km_warp`), tremolo through the gain
+    /// curves (`merlin_km_gain`), so it needs both. Off, they are ignored and a
+    /// note struck under them is flagged.
+
+[111] src/config.rs:996
+    /// A note's filter follows CC74 and CC71 while it sounds, tail included,
+    /// as the per-voice backend's voices re-read their params variant: a note
+    /// they move under goes on a bus of its resting filter and its channel's
+    /// filter group, whose coefficients the device rebuilds a gate tile at a
+    /// time. Off, a note keeps the filter it was struck with.
+
+[112] src/config.rs:1002
+    /// A note glides as the driver's do (`porta`: CC5, CC65, CC84), its glide
+    /// baked into a waveform of its own. The source key is the previous
+    /// note-on on its channel across every key, so a scan of the whole stream
+    /// finds it (`keyparse::Glides`), and only when some channel glides. Off, a
+    /// note plays at its own pitch and the render says so.
+
+[113] src/config.rs:1008
+    /// A note's release follows CC72 as the per-voice backend's does: the rate
+    /// at its note-off, and a change during its tail spliced in there (the
+    /// tail stopped and a continuation at the new rate faded in). Off, a note
+    /// keeps the release it was struck with.
+
+[114] src/config.rs:1013
+    /// A note's attack and decay follow CC73 and CC75 while it is still in
+    /// them, as the per-voice backend's do: the note gets a waveform of its
+    /// own, rendered with the changes replayed. Off, a note keeps the attack
+    /// and decay it was struck with.
+
+[115] src/config.rs:1018
+    /// A note let go before its envelope settles is released exactly: over
+    /// the stretch from its note-off to where the release kernel is built,
+    /// the head cancels the kernel and plays the note's flat-envelope waveform
+    /// at the release's level. Off, that stretch is the kernel's, which
+    /// carries the attack's rise on at one scale: a note far shorter than its
+    /// attack comes out at the wrong level.
+
+[116] src/config.rs:1025
+    /// A note-off ends the oldest note its own track struck on its channel and
+    /// key, and one its track has no note for ends nothing. Off, it ends the
+    /// oldest note on that channel and key whichever track struck it, as the
+    /// driver and BASSMIDI have it, so where tracks share a channel one
+    /// track's short notes cut another's long ones (`keyparse`, "Pairing by
+    /// track"). No flag sets it (the user, 2026-12-22); the tests that hold the
+    /// parser against the driver turn it off.
+
+[117] src/config.rs:1033
+    /// The shortest stretch, in frames, from a note-off to where its envelope
+    /// settles that `merlin_km_early_release` releases exactly. Shorter ones
+    /// keep the approximation: on a bank with the default 1 ms attack every
+    /// note under a millisecond is one, and black MIDI has millions, each two
+    /// more head records, which on one 2026-11-07 measurement cost 38% of a
+    /// render for a difference of -42 dB at most on another.
+
+[118] src/config.rs:1040
     /// The bucket store's memory, in MiB, past which its records go to a file.
     /// **Zero means automatic**: a sixteenth of the machine's total RAM, from
     /// 256 MiB to 2 GiB. Fixed per machine and never taken from what is free,
     /// so one command files the same records the same way on one machine. It
     /// moves where a record is held, never which records there are.
 
-[100] src/config.rs:933
+[119] src/config.rs:1046
     /// Keep an order-free digest of every note merlin plans, copy by copy, and
     /// log it at the end; the bucket pass logs what it says merlin would plan.
     /// The two agreeing on a file is key-major step 1's gate. Costs a hash a
     /// planned note.
 
-[101] src/config.rs:939
+[120] src/config.rs:1052
     // ---- diagnostics -----------------------------------------------------
     /// Log per-pass timings.
 
-[102] src/config.rs:956
+[121] src/config.rs:1069
             // Swept on an RTX 5060 at a million voices. The pairing matters
             // more than either value alone, because `workgroup_size /
             // (reduce_tile * 2)` is how many threads cooperate on one output
@@ -907,7 +1036,7 @@
             // 95.6 ms and 512/4, at the same workgroup storage as 256/8, took
             // 104 ms.
 
-[103] src/config.rs:966
+[122] src/config.rs:1079
             // 2048 workgroups of 256 is 524288 voices in flight; past that the
             // render pass loops. Wider dispatches keep winning here (84.3 ms
             // at 512, 82.5 ms at 2048) at the cost of a partial buffer that
@@ -915,64 +1044,69 @@
             // reduce pass then has to stream, and which is why this stops
             // rather than doubling again.
 
-[104] src/config.rs:1006
+[123] src/config.rs:1126
             // Low enough to keep A0's 27.5 Hz fundamental within 0.4 dB, high
             // enough to take 30 dB off the 2.6 Hz swell the pedestal pumps at.
 
-[105] src/config.rs:1023
+[124] src/config.rs:1143
             // 2 GiB. The reason for this number -- leaving room for Cake on the
             // same device -- was retracted 2026-08-23; the two are never run
             // together. The default has not been re-derived. See the development notes.
 
-[106] src/config.rs:1039
+[125] src/config.rs:1159
             // Derived from the bank's longest release. There is no material-
             // dependent number to guess here any more.
 
-[107] src/config.rs:1044
+[126] src/config.rs:1164
             // 2,048 rather than 8,192: the cache budget below is derived from
             // this, and 8,192 entries at the mean tail would ask for 6.0 GB
             // against roughly 5.9 GiB free. 2,048 is 1.51 GB and still half the
             // 3,946 that the densest measured passage needs, which is what
             // residency scheduling is for.
 
-[108] src/config.rs:1050
+[127] src/config.rs:1170
             // 512 measured on both test files; 768 leaves a margin without
             // costing much, since the row length is the expensive dimension.
 
-[109] src/config.rs:1054
+[128] src/config.rs:1174
             // 4 GiB. Chosen against the user's stated ceiling -- no renderer in
             // this scene goes above 10 GB -- with merlin's non-kernel host
             // usage measured at about 2.5 GiB on the largest test file.
 
-[110] src/config.rs:1062
+[129] src/config.rs:1182
             // 4M rather than 1M: a note becomes one impulse per stereo layer
             // per bus, so four, and one test file's densest passage overran 1M
             // in a single 2048-frame step. 16 B each, so this is a 64 MiB
             // buffer.
 
-[111] src/config.rs:1153
+[130] src/config.rs:1235
+    /// Whether a voice may stand for note-ons that end apart. Only with an
+    /// exponential release: the sum of two such falls is one fall, and of two
+    /// straight lines is not one line.
+
+[131] src/config.rs:1306
         // The render pass stages one float per voice per channel lane, plus a
         // second level of WG floats. The limit is the 48 KiB a compute
         // workgroup gets, not the 16 KiB wgpu guarantees as a floor.
 
-[112] src/config.rs:1166
+[132] src/config.rs:1319
         // The reduction assigns at least one thread to each of the
         // reduce_tile * 2 channel lanes.
 
-[113] src/config.rs:1201
+[133] src/config.rs:1354
         // Past a tenth of the rate the bilinear transform bends the corner,
         // and nothing sub-audio is left to block well before that.
 
-[114] src/config.rs:1243
+[134] src/config.rs:1396
         // 255 and 65535 are the widths the driver packs a note-on into while
         // it waits for admission. Well past anything musical, but a silent
         // truncation there would corrupt which voice a candidate refers to.
 
-[115] src/config.rs:1263
+[135] src/config.rs:1416
     /// Frames in which a steal may be scheduled. The fade has to finish inside
     /// the block, so a victim cannot start fading in the last `fade` frames.
 
-[116] src/config.rs:1269
+[136] src/config.rs:1422
     /// Frames in one step of the envelope grid: 4 ms, 192 frames at 48 kHz.
     ///
     /// BASSMIDI moves a voice's envelope on a 4 ms grid counted from its
@@ -985,17 +1119,17 @@
     /// Capped so a voice's position on the grid fits the thirteen bits the
     /// gate slot word has for it (`voice::GRID_SHIFT`); that is 2 MHz.
 
-[117] src/config.rs:1284
+[137] src/config.rs:1437
     /// Voice slots to allocate. A stolen voice keeps sounding until its own
     /// stop frame, so for part of a block the pool holds the outgoing voices
     /// and their replacements at once. `max_voices` stays the ceiling on what
     /// survives a block; this is the transient headroom on top of it.
 
-[118] src/config.rs:1292
+[138] src/config.rs:1445
     /// The most voices one block may steal. Integer arithmetic, and both
     /// backends call this rather than computing it themselves, because the two
     /// have to agree exactly or the null test stops meaning anything.
 
-[119] src/config.rs:1314
+[139] src/config.rs:1467
     /// Frames of the sustaining waveform merlin caches per waveform, which is
     /// its longest note. Resolves the zero default; see `merlin_head_frames`.

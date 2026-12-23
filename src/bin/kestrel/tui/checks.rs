@@ -22,7 +22,7 @@ pub struct MidiInfo {
     pub division: Division,
     /// Things that do not stop a render but are worth saying.
     pub notes: Vec<String>,
-    /// A note key over 127: the file is written for the 31-EDO template \[2\]
+    /// A note key over 127 and a scale/octave tuning message: the file is \[2\]
     pub extended_keys: bool,
 }
 
@@ -147,11 +147,18 @@ pub fn check_midi(path: &Path) -> Verdict {
     if h.format == 2 {
         notes.push("format 2: its independent sequences will all play at once".into());
     }
-    let extended_keys = kestrel::midi::uses_extended_keys(path).unwrap_or(false);
+    let wide = kestrel::midi::scan_extended_keys(path).unwrap_or_default();
+    let extended_keys = wide.template();
     if extended_keys {
         notes.push(
-            "note keys over 127: written for the 31-EDO template, and played as it \
-             (--31edo) when rendered on its own"
+            "note keys over 127 and scale/octave tuning: written for the 31-EDO template, \
+             and played as it (--31edo) when rendered on its own"
+                .into(),
+        );
+    } else if wide.over_127 {
+        notes.push(
+            "note keys over 127 but no scale/octave tuning: played with its keys cut to \
+             seven bits, as BASSMIDI plays them"
                 .into(),
         );
     }
@@ -454,12 +461,16 @@ pub(crate) const LOAD_NEUTRAL: &[&str] = &[
     "--ceiling-db",
     // Read as the MIDI is drained, never by the loader.
     "--coalesce",
-    "--coalesce-window",
+    "--coalesce-budget-mib",
+    "--coalesce-channels",
+    "--coalesce-lengths",
+    "--coalesce-velocities",
+    "--steal-weight",
     // How often a render saves its progress; the loader never sees it.
     "--checkpoint-every",
     // The output stage's, applied to the mix, which the loader never sees.
-    "--dc-blocker",
     "--dc-blocker-hz",
+    "--no-dc-blocker",
     // Read as the MIDI is opened and as notes are built, never by the loader.
     "--31edo",
     "--ffmpeg",
@@ -536,7 +547,7 @@ pub fn extra_flags(tokens: Vec<String>, adapters: usize, per_track: bool) -> Res
             if let Some(n) = value.filter(|v| v.trim().parse::<usize>().is_ok()) {
                 let n = n.trim();
                 return Err(format!(
-                    "--gpu-backend takes a name: vulkan, dx12 or gl. To render on adapter [{n}] \
+                    "--gpu-backend takes a name: vulkan or dx12. To render on adapter [{n}] \
                      from the list above, type --adapter {n}"
                 ));
             }
@@ -834,7 +845,7 @@ mod tests {
 
     #[test]
     fn only_flags_no_loader_reads_keep_the_loaded_soundfont() {
-        for neutral in ["--seconds 10", "--profile", "--limiter omni", "--gpu-backend dx12", "--steal oldest", "--volume 50", "--dc-blocker"] {
+        for neutral in ["--seconds 10", "--profile", "--limiter omni", "--gpu-backend dx12", "--steal oldest", "--volume 50"] {
             assert!(!flags(neutral).unwrap().reload, "{neutral}");
         }
         for loading in ["--rate 44100", "--no-filter", "--sf-programs 0-7", "--pool-budget 512", "--decay-curve linear"] {

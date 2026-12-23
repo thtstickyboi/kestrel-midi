@@ -13,6 +13,13 @@
 @group(0) @binding(6) var<storage, read_write> sort_keys: array<u32>;
 
 var<workgroup> sh_scan: array<u32, WG>;
+// [2]
+var<workgroup> sh_notes: atomic<u32>;
+
+// Where in `block_sums` those sums are kept, past the live counts.
+fn notes_base() -> u32 {
+    return (u.capacity + WG - 1u) / WG;
+}
 
 fn is_alive(i: u32) -> bool {
     return voices[F_ENV_STAGE * u.capacity + i] != ENV_DEAD;
@@ -25,7 +32,7 @@ fn scan_local(
     @builtin(num_workgroups) nwg: vec3<u32>,
 ) {
     let live = state[S_LIVE];
-    // [2]
+    // [3]
     let blocks = (live + WG - 1u) / WG;
     var block = wgid.x;
     loop {
@@ -35,6 +42,9 @@ fn scan_local(
         if (i < live && is_alive(i)) { alive = 1u; }
 
         sh_scan[tid] = alive;
+        if (COUNT_NOTES && alive != 0u) {
+            atomicAdd(&sh_notes, max(voices[F_COPIES * u.capacity + i] & 0xFFFFu, 1u));
+        }
         workgroupBarrier();
 
         // Hillis-Steele inclusive scan. WG is a power of two.
@@ -54,8 +64,12 @@ fn scan_local(
         }
         if (tid == WG - 1u) {
             block_sums[block] = sh_scan[tid];
+            if (COUNT_NOTES) {
+                block_sums[notes_base() + block] = atomicLoad(&sh_notes);
+                atomicStore(&sh_notes, 0u);
+            }
         }
-        // [3]
+        // [4]
         workgroupBarrier();
         block = block + nwg.x;
     }
@@ -65,6 +79,8 @@ fn scan_local(
 fn scan_blocks(@builtin(local_invocation_index) tid: u32) {
     let blocks = (state[S_LIVE] + WG - 1u) / WG;
     var running = 0u;
+    var notes_lo = 0u;
+    var notes_hi = 0u;
     var chunk = 0u;
     loop {
         if (chunk * WG >= blocks) { break; }
@@ -73,6 +89,9 @@ fn scan_blocks(@builtin(local_invocation_index) tid: u32) {
         if (i < blocks) { v = block_sums[i]; }
 
         sh_scan[tid] = v;
+        if (COUNT_NOTES && i < blocks) {
+            atomicAdd(&sh_notes, block_sums[notes_base() + i]);
+        }
         workgroupBarrier();
         var offset = 1u;
         loop {
@@ -89,12 +108,21 @@ fn scan_blocks(@builtin(local_invocation_index) tid: u32) {
         if (i < blocks) {
             block_sums[i] = running + sh_scan[tid] - v; // exclusive, global
         }
+        if (COUNT_NOTES && tid == 0u) {
+            // At most WG * WG voices of 65,535 each, which 32 bits hold.
+            let notes = atomicLoad(&sh_notes);
+            atomicStore(&sh_notes, 0u);
+            notes_lo = notes_lo + notes;
+            notes_hi = notes_hi + select(0u, 1u, notes_lo < notes);
+        }
         workgroupBarrier();
         running = running + total;
         chunk = chunk + 1u;
     }
     if (tid == 0u) {
         state[S_LIVE_NEW] = running;
+        state[S_NOTES_LO] = notes_lo;
+        state[S_NOTES_HI] = notes_hi;
     }
 }
 
@@ -115,11 +143,11 @@ fn scatter(
                 for (var f = 0u; f < VOICE_FIELDS; f = f + 1u) {
                     voices_out[f * c + dst] = voices[f * c + i];
                 }
-                // [4]
+                // [5]
                 voices_out[F_START_REL * c + dst] = 0u;
                 voices_out[F_BORN_VARIANT * c + dst] = 0u;
                 voices_out[F_STOP_REL * c + dst] = 0u;
-                // [5]
+                // [6]
                 sort_keys[dst] = (min(voices[F_REGION * c + i], 0x1FFFFFFFu) << 3u)
                     | min(voices[F_ENV_STAGE * c + i], 7u);
             }
@@ -128,7 +156,7 @@ fn scatter(
     }
 }
 
-// [6]
+// [7]
 @compute @workgroup_size({{WG}})
 fn mark_stolen(
     @builtin(global_invocation_id) gid: vec3<u32>,
@@ -147,7 +175,7 @@ fn mark_stolen(
         if (u.steal_by_level != 0u) { lvl = voices[F_ENV_LEVEL * c + i]; }
         let k = steal_key(voices[F_NOTE_HI * c + i], lo, lvl);
         if (!less64(t_hi, t_lo, k.x, k.y)) { // key <= threshold
-            // [7]
+            // [8]
             let span = u.block_frames - STEAL_FADE;
             voices[F_STOP_REL * c + i] = (lo % span) + 1u;
         }
@@ -155,7 +183,7 @@ fn mark_stolen(
     }
 }
 
-// [8]
+// [9]
 @compute @workgroup_size(1)
 fn commit() {
     state[S_LIVE] = state[S_LIVE_NEW];

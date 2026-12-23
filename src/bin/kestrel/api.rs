@@ -1297,7 +1297,7 @@ mod tests {
     fn every_render_option_but_the_named_ones_is_offered() {
         let specs = option_specs();
         let names: Vec<&str> = specs.iter().map(|s| s.long.as_str()).collect();
-        for expected in ["max-voices", "volume", "limiter", "note-grid", "ffmpeg", "seconds"] {
+        for expected in ["max-voices", "volume", "limiter", "note-grid", "ffmpeg", "seconds", "rts", "rts-hz", "rts-tol", "rts-hitch", "rts-seed"] {
             assert!(names.contains(&expected), "{expected} missing from {names:?}");
         }
         // A developer option is offered exactly when the command line takes it.
@@ -1323,6 +1323,7 @@ mod tests {
             "limiter": "omni",
             "volume": 80.0,
             "seconds": null,
+            "rts_hz": 90,
         })))
         .unwrap();
         let mut sorted = flags.clone();
@@ -1334,6 +1335,7 @@ mod tests {
                 "--limiter=omni",
                 "--max-voices=4194304",
                 "--note-grid",
+                "--rts-hz=90",
                 "--volume=80",
             ]
         );
@@ -1349,6 +1351,10 @@ mod tests {
         assert_eq!(args.midi, Some(PathBuf::from("-dash.mid")));
         assert_eq!(args.ceiling_db, Some(-1.5));
         assert!(args.note_grid && !args.nan_guard);
+        // Any one of them turns it on, and the rest are the defaults.
+        let cfg = args.to_config().unwrap().0;
+        assert!(cfg.instant_notes && cfg.note_grid, "notes within one frame would be silent");
+        assert_eq!(cfg.rts.expect("a player to simulate"), kestrel::rts::Settings { hz: 90.0, ..Default::default() });
     }
 
     #[test]

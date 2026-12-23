@@ -4,7 +4,9 @@
 
 //! What a per-key merlin render tells whoever watches it, and how it is \[1\]
 
+use super::telemetry::Telemetry;
 use serde::Serialize;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
@@ -79,6 +81,7 @@ pub struct MerlinProgress {
     master_blocks: AtomicU64,
     windows: AtomicU64,
     keys: Mutex<Keys>,
+    telemetry: OnceLock<Arc<Telemetry>>,
 }
 
 impl MerlinProgress {
@@ -94,7 +97,28 @@ impl MerlinProgress {
             master_blocks: AtomicU64::new(0),
             windows: AtomicU64::new(0),
             keys: Mutex::new(Keys::default()),
+            telemetry: OnceLock::new(),
         })
+    }
+
+    /// FalconEye attaches once before the render starts. The public snapshot \[4\]
+    pub(crate) fn attach_telemetry(&self, profile: bool) -> Arc<Telemetry> {
+        Arc::clone(self.telemetry.get_or_init(|| Arc::new(Telemetry::new(profile))))
+    }
+
+    pub(crate) fn telemetry(&self) -> Option<&Telemetry> {
+        self.telemetry.get().map(Arc::as_ref)
+    }
+
+    /// Only equality matters. Each input is monotone for this render. Reading \[5\]
+    pub(crate) fn watch_marker(&self) -> u64 {
+        let extra = self.telemetry().map_or(0, |t| {
+            t.activity.load(Ordering::Relaxed).wrapping_add(t.parser_steps.load(Ordering::Relaxed))
+        });
+        let work = extra.wrapping_add(self.pre_bytes.load(Ordering::Relaxed))
+            .wrapping_add(self.pre_notes.load(Ordering::Relaxed))
+            .wrapping_add(self.windows.load(Ordering::Relaxed));
+        (work << 3) | self.stage() as u64
     }
 
     fn keys(&self) -> MutexGuard<'_, Keys> {
@@ -103,7 +127,7 @@ impl MerlinProgress {
 
     // ---- stopping ---------------------------------------------------------
 
-    /// Ask the render to stop. It does at its next check, which the pre-pass \[4\]
+    /// Ask the render to stop. It does at its next check, which the pre-pass \[6\]
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Release);
     }
@@ -136,6 +160,9 @@ impl MerlinProgress {
     /// The pre-pass begins, over `total` bytes of tracks.
     pub fn begin_arming(&self, total: u64) {
         self.pre_total.store(total, Ordering::Relaxed);
+        if let Some(t) = self.telemetry() {
+            t.arming();
+        }
         self.enter(Stage::Arming);
     }
 
@@ -145,7 +172,7 @@ impl MerlinProgress {
         self.pre_notes.fetch_add(notes, Ordering::Relaxed);
     }
 
-    /// The keys begin: each one's note-ons, the windows the song takes, and the \[5\]
+    /// The keys begin: each one's note-ons, the windows the song takes, and the \[7\]
     pub fn begin_rendering(&self, key_notes: &[u64], windows: u64, store: Option<(u64, u64)>) {
         {
             let mut k = self.keys();
@@ -170,10 +197,13 @@ impl MerlinProgress {
         k.at = Some((key, index));
     }
 
-    /// The device has had all of `key`. Said again for a key's later passes \[6\]
+    /// The device has had all of `key`. Said again for a key's later passes \[8\]
     pub fn key_done(&self, key: u8) {
         let mut k = self.keys();
         k.done |= 1u128 << (key & 127);
+        if let Some(t) = self.telemetry() {
+            t.activity.fetch_add(1, Ordering::Relaxed);
+        }
         if matches!(k.at, Some((was, _)) if was == key) {
             k.at = None;
         }
@@ -188,6 +218,9 @@ impl MerlinProgress {
     /// The master is whole and is being handed out in `blocks` blocks.
     pub fn begin_mastering(&self, blocks: u64) {
         self.master_blocks.store(blocks, Ordering::Relaxed);
+        if let Some(t) = self.telemetry() {
+            t.mastering();
+        }
         self.enter(Stage::Mastering);
     }
 
@@ -258,16 +291,16 @@ pub struct MerlinSnapshot {
     pub pre_bytes: u64,
     pub pre_total: u64,
     pub pre_notes: u64,
-    /// Rendering: keys that have notes, keys done, note-ons in all and in the \[7\]
+    /// Rendering: keys that have notes, keys done, note-ons in all and in the \[9\]
     pub keys_total: u32,
     pub keys_done: u32,
     pub notes_total: u64,
     pub notes_done: u64,
-    /// The key being rendered, its note-ons, and how far through the song it \[8\]
+    /// The key being rendered, its note-ons, and how far through the song it \[10\]
     pub key: Option<u8>,
     pub key_notes: u64,
     pub key_frac: f64,
-    /// Note-ons rendered over all of them, 0 to 1, the key in hand counted by \[9\]
+    /// Note-ons rendered over all of them, 0 to 1, the key in hand counted by \[11\]
     pub overall: f64,
     /// Of the time the device's thread has been running, how much it had work.
     pub device_busy: Option<f64>,
@@ -290,7 +323,7 @@ impl MerlinSnapshot {
         }
     }
 
-    /// Seconds of keys left, from the rate so far. `None` until three keys are \[10\]
+    /// Seconds of keys left, from the rate so far. `None` until three keys are \[12\]
     pub fn eta_secs(&self) -> Option<f64> {
         (self.stage == Stage::Rendering && self.keys_done >= KEYS_FOR_ETA.min(self.keys_total) && self.overall >= SHARE_FOR_ETA && self.overall < 1.0 && self.stage_secs > 1.0)
             .then(|| self.stage_secs * (1.0 - self.overall) / self.overall)
@@ -322,7 +355,7 @@ mod tests {
         assert_eq!(p.snapshot().pre_bytes, 1000, "the pre-pass is whole once the keys begin");
     }
 
-    /// The overall bar is the note-ons of the keys done and the key in hand's \[11\]
+    /// The overall bar is the note-ons of the keys done and the key in hand's \[13\]
     #[test]
     fn rendering_weights_keys_by_their_notes_and_the_key_in_hand_by_its_windows() {
         let p = MerlinProgress::new();

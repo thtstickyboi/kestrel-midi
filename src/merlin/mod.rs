@@ -18,5 +18,6 @@ pub mod keystore;
 pub mod kmgpu;
 pub mod plan;
 pub mod progress;
+pub(crate) mod telemetry;
 pub mod residency;
 pub mod synth;

@@ -35,7 +35,7 @@ impl RenderArgs {
     pub fn to_job(&self) -> Result<Job> {
         let (cfg, backend) = self.to_config()?;
         let setup = kestrel::tracks::SetupTracks::parse(&self.setup_tracks)
-            .expect("clap limits --setup-tracks to the two names SetupTracks parses");
+            .expect("clap limits --setup-tracks to the names SetupTracks parses");
         let stems = match &self.tracks {
             Some(spec) => Some(kestrel::tracks::Stems {
                 tracks: kestrel::tracks::TrackList::parse(spec)?,
@@ -111,7 +111,7 @@ impl RenderArgs {
     /// What stops these arguments being one render, for the front ends that put
     /// the MIDI after `--` themselves and so know there is exactly one. A word
     /// that is neither a flag nor a flag's value, such as the "on" in
-    /// `--dc-blocker on`, is taken as the MIDI by clap, which would leave the
+    /// `--profile on`, is taken as the MIDI by clap, which would leave the
     /// real MIDI as a second one; without this it would render a file called
     /// "on".
     pub fn not_a_single_render(&self) -> Option<String> {
@@ -171,12 +171,23 @@ impl Observer for LogObserver {
     fn block(&mut self, t: &Tick) {
         if self.last_report.elapsed().as_secs_f64() > 1.0 {
             let secs = t.driver.seconds_rendered();
+            if t.backend.name() == "merlin-key-major" && t.cfg.merlin_key_major_gpu && t.cfg.merlin_key_parse {
+                log::info!(target: TARGET, "{secs:.2}s audio written | {} output blocks", t.driver.stats.blocks);
+                self.last_report = Instant::now();
+                return;
+            }
             let wall = t.start.elapsed().as_secs_f64();
             log::info!(
                 target: TARGET,
-                "{:>8.2}s rendered | {:>10} voices | {:>12} notes | {:.2}x realtime",
+                "{:>8.2}s rendered | {:>10} voices{} | {:>12} notes | {:.2}x realtime",
                 secs,
                 t.stats.active_voices,
+                // Only under coalescing, where one voice may stand for several.
+                if t.cfg.coalesce && t.stats.effective_voices > 0 {
+                    format!(" ({:>10} effective)", t.stats.effective_voices)
+                } else {
+                    String::new()
+                },
                 t.driver.stats.notes,
                 // Of this run: a resumed render's earlier audio was not made in it.
                 (secs - t.resumed_secs) / wall.max(1e-9)

@@ -37,12 +37,24 @@ static WATCH: Mutex<Option<Watch>> = Mutex::new(None);
 /// What the heartbeat says: whether the render is in its block loop, and how \[3\]
 static RENDERING: AtomicBool = AtomicBool::new(false);
 static BLOCKS: AtomicU64 = AtomicU64::new(0);
+// [4]
+use crate::merlin::progress::MerlinProgress;
+use std::sync::Weak;
+static MERLIN: Mutex<Weak<MerlinProgress>> = Mutex::new(Weak::new());
+
+pub(super) fn watch_merlin(progress: &Arc<MerlinProgress>) {
+    *lock(&MERLIN) = Arc::downgrade(progress);
+}
+
+pub(super) fn elapsed_us() -> u64 {
+    lock(&SINK).as_ref().map_or(0, |s| s.started.elapsed().as_micros() as u64)
+}
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// Log every render from now on, into `logs/` beside the executable, or the \[4\]
+/// Log every render from now on, into `logs/` beside the executable, or the \[5\]
 pub fn enable(front_end: &'static str) {
     let dir = std::env::var_os(DIR_VAR).map(PathBuf::from);
     *lock(&SETTINGS) = Some(Settings { front_end, dir });
@@ -53,14 +65,14 @@ pub fn enable_in(front_end: &'static str, dir: &Path) {
     *lock(&SETTINGS) = Some(Settings { front_end, dir: Some(dir.to_path_buf()) });
 }
 
-/// Start a watcher with every log from now on, as `exe --force-cli falconeye`. \[5\]
+/// Start a watcher with every log from now on, as `exe --force-cli falconeye`. \[6\]
 pub fn enable_watch(exe: PathBuf) {
     *lock(&WATCH_EXE) = Some(exe);
     // Native crashes, reported to the watcher, which writes their dump.
     crate::falconeye::winsys::install_crash_filter();
 }
 
-/// Where the render is, for the watcher's heartbeat: in the block loop or \[6\]
+/// Where the render is, for the watcher's heartbeat: in the block loop or \[7\]
 pub fn set_progress(rendering: bool, blocks: u64) {
     RENDERING.store(rendering, Ordering::Relaxed);
     BLOCKS.store(blocks, Ordering::Relaxed);
@@ -70,7 +82,7 @@ pub fn enabled() -> bool {
     lock(&SETTINGS).is_some()
 }
 
-/// The arguments the next render was started with, as the user would type \[7\]
+/// The arguments the next render was started with, as the user would type \[8\]
 pub fn set_args<I, S>(args: I)
 where
     I: IntoIterator<Item = S>,
@@ -78,7 +90,7 @@ where
 {
     let args = args.into_iter().map(|a| a.as_ref().to_string_lossy().into_owned()).collect();
     *lock(&ARGS) = Some(args);
-    // [8]
+    // [9]
     *lock(&LAST) = None;
 }
 
@@ -87,7 +99,7 @@ pub fn last_path() -> Option<PathBuf> {
     lock(&LAST).clone()
 }
 
-/// A log record, from a front end's logger. Written only while a render's log \[9\]
+/// A log record, from a front end's logger. Written only while a render's log \[10\]
 pub fn record(level: log::Level, target: &str, args: &std::fmt::Arguments) {
     let wanted = if target.starts_with("kestrel") {
         level <= log::Level::Info
@@ -102,7 +114,7 @@ pub fn record(level: log::Level, target: &str, args: &std::fmt::Arguments) {
     }
 }
 
-/// Whether a logger should pass a record at this level and target on to \[10\]
+/// Whether a logger should pass a record at this level and target on to \[11\]
 pub fn wants(level: log::Level, target: &str) -> bool {
     if lock(&SETTINGS).is_none() {
         return false;
@@ -149,12 +161,12 @@ impl Open {
         if text.is_empty() {
             out.push_str(&format!("[{t:9.3}] {tag}\n"));
         }
-        // [11]
+        // [12]
         let _ = self.file.write_all(out.as_bytes());
     }
 }
 
-/// An open render log. Dropping it closes the log, noting a panic if one is \[12\]
+/// An open render log. Dropping it closes the log, noting a panic if one is \[13\]
 pub struct Guard {
     path: PathBuf,
 }
@@ -164,7 +176,7 @@ impl Guard {
         &self.path
     }
 
-    /// Close the log and delete it: for a log that turned out to hold nothing \[13\]
+    /// Close the log and delete it: for a log that turned out to hold nothing \[14\]
     pub fn discard(self) {
         let path = self.path.clone();
         drop(self);
@@ -213,7 +225,7 @@ impl Watch {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            // [14]
+            // [15]
             const DETACHED_PROCESS: u32 = 0x0000_0008;
             const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
             cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
@@ -221,7 +233,7 @@ impl Watch {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
-            // [15]
+            // [16]
             cmd.process_group(0);
         }
         let mut child = cmd.spawn()?;
@@ -234,14 +246,14 @@ impl Watch {
         RENDERING.store(false, Ordering::Relaxed);
         BLOCKS.store(0, Ordering::Relaxed);
         let (pipe, stopped) = (Arc::clone(&stdin), Arc::clone(&stop));
-        // [16]
+        // [17]
         std::thread::Builder::new().name("falconeye-heartbeat".into()).spawn(move || {
             while !stopped.load(Ordering::Relaxed) {
-                let beat = format!(
-                    "beat {} {}\n",
-                    RENDERING.load(Ordering::Relaxed) as u8,
-                    BLOCKS.load(Ordering::Relaxed)
-                );
+                let mut beat = format!("beat {} {}", RENDERING.load(Ordering::Relaxed) as u8, BLOCKS.load(Ordering::Relaxed));
+                if let Some(p) = lock(&MERLIN).upgrade() {
+                    beat.push_str(&format!(" {}", p.watch_marker()));
+                }
+                beat.push('\n');
                 let mut p = lock(&pipe);
                 let Some(w) = p.as_mut() else { break };
                 if w.write_all(beat.as_bytes()).and_then(|_| w.flush()).is_err() {
@@ -261,7 +273,7 @@ impl Watch {
 
     /// Tell the watcher the log closed normally, and let it go.
     fn finish(self, how: &str) {
-        // [17]
+        // [18]
         crate::falconeye::winsys::disarm_crash_filter();
         self.stop.store(true, Ordering::Relaxed);
         if let Some(mut w) = lock(&self.stdin).take() {
@@ -274,7 +286,7 @@ impl Watch {
 /// Writes one header line: a tag, and its text.
 pub type HeaderLine<'a> = dyn FnMut(&str, &str) + 'a;
 
-/// Open a log for the render `midi` names, if logging is on. `header` is \[18\]
+/// Open a log for the render `midi` names, if logging is on. `header` is \[19\]
 pub fn open(midi: &Path, keep: &[&str], header: &dyn Fn(&mut HeaderLine)) -> Option<Guard> {
     let stem = midi
         .file_stem()
@@ -283,12 +295,12 @@ pub fn open(midi: &Path, keep: &[&str], header: &dyn Fn(&mut HeaderLine)) -> Opt
     open_as(RENDER, &stem, keep, header)
 }
 
-/// What a render's log is the log of, as its header and its watcher's report \[19\]
+/// What a render's log is the log of, as its header and its watcher's report \[20\]
 pub const RENDER: &str = "render";
 /// What the guided renderer's environment check's log is the log of.
 pub const CHECK: &str = "environment check";
 
-/// Open a log for the guided renderer's environment check, with a watcher, if \[20\]
+/// Open a log for the guided renderer's environment check, with a watcher, if \[21\]
 pub fn open_check(header: &dyn Fn(&mut HeaderLine)) -> Option<Guard> {
     open_as(CHECK, CHECK, &[], header)
 }
@@ -331,6 +343,8 @@ fn open_as(subject: &'static str, stem: &str, keep: &[&str], header: &dyn Fn(&mu
         open.line("ARGS", &args.iter().map(|a| quote(a)).collect::<Vec<_>>().join(" "));
     }
     header(&mut |tag, text| open.line(tag, text));
+    set_progress(false, 0);
+    *lock(&MERLIN) = Weak::new();
     let exe = lock(&WATCH_EXE).clone();
     if let Some(exe) = exe {
         match Watch::start(&exe, &path, subject) {
@@ -346,7 +360,7 @@ fn open_as(subject: &'static str, stem: &str, keep: &[&str], header: &dyn Fn(&mu
     Some(Guard { path })
 }
 
-/// Where this function was loaded. A backtrace's addresses are only useful \[21\]
+/// Where this function was loaded. A backtrace's addresses are only useful \[22\]
 #[inline(never)]
 pub fn anchor() -> usize {
     anchor as fn() -> usize as usize
@@ -361,7 +375,7 @@ fn quote(a: &str) -> String {
     }
 }
 
-/// Where logs go by default: `logs/` beside the executable, or, where that \[22\]
+/// Where logs go by default: `logs/` beside the executable, or, where that \[23\]
 pub(crate) fn default_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     if let Some(exe_dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
@@ -407,7 +421,7 @@ fn create(dir: Option<&Path>, stem: &str) -> anyhow::Result<(PathBuf, File)> {
     Err(last_err)
 }
 
-/// Delete all but the newest `keep` render logs in `dir`. Only `.log` files: \[23\]
+/// Retain the newest logs and prune only their verified Merlin companions \[24\]
 pub fn prune(dir: &Path, keep: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut logs: Vec<(std::time::SystemTime, PathBuf)> = entries
@@ -421,11 +435,13 @@ pub fn prune(dir: &Path, keep: usize) {
     }
     logs.sort();
     for (_, p) in &logs[..logs.len() - keep] {
-        let _ = std::fs::remove_file(p);
+        if std::fs::remove_file(p).is_ok() {
+            super::merlin_log::prune_companion(p);
+        }
     }
 }
 
-/// Delete all but the newest watcher reports in `dir`: `KEEP` of the crash \[24\]
+/// Delete all but the newest watcher reports in `dir`: `KEEP` of the crash \[25\]
 pub fn prune_reports(dir: &Path) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut reports = Vec::new();
@@ -450,7 +466,7 @@ pub fn prune_reports(dir: &Path) {
     }
 }
 
-/// Write a panic to the open log from the panic hook, with a backtrace, \[25\]
+/// Write a panic to the open log from the panic hook, with a backtrace, \[26\]
 pub fn install_panic_hook() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
@@ -472,7 +488,7 @@ fn write_panic(info: &std::panic::PanicHookInfo) {
     if let Some(open) = sink.as_mut() {
         let thread = std::thread::current();
         let bt = std::backtrace::Backtrace::force_capture();
-        // [26]
+        // [27]
         open.line("PANIC", &format!(
             "on thread {}: {info}\nbacktrace:\n{bt:#}",
             thread.name().unwrap_or("unnamed")

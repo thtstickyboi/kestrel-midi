@@ -415,7 +415,6 @@ fn backend_name(backend: wgpu::Backend) -> &'static str {
         wgpu::Backend::Vulkan => "Vulkan",
         wgpu::Backend::Dx12 => "DX12",
         wgpu::Backend::Metal => "Metal",
-        wgpu::Backend::Gl => "OpenGL",
         _ => "other",
     }
 }
@@ -426,7 +425,6 @@ pub(crate) fn backend_flag(backend: wgpu::Backend) -> &'static str {
         wgpu::Backend::Vulkan => "vulkan",
         wgpu::Backend::Dx12 => "dx12",
         wgpu::Backend::Metal => "metal",
-        wgpu::Backend::Gl => "gl",
         _ => "all",
     }
 }
@@ -1051,7 +1049,7 @@ fn per_track_loop(io: &mut dyn Io, env: &Env) -> Result<Next> {
 
         let mut base: Vec<OsString> = vec![
             format!("--tracks={}", tracks.spec).into(),
-            format!("--setup-tracks={}", if tracks.setup == SetupTracks::Ignore { "ignore" } else { "apply" }).into(),
+            format!("--setup-tracks={}", tracks.setup.name()).into(),
         ];
         if merged {
             base.push("--merge".into());
@@ -1073,7 +1071,7 @@ fn per_track_loop(io: &mut dyn Io, env: &Env) -> Result<Next> {
         }
         // As `stems::run` settles it: never more than the tracks.
         let threads = ready.job.stems.as_ref().map_or(1, |s| s.jobs).min(ktracks::max_jobs()).min(kept).max(1);
-        let secs = ktracks::render_secs(&scan, ready.plan.cfg.sample_rate, ready.plan.cfg.tempo_timing, ready.job.seconds);
+        let secs = ktracks::render_secs(&scan, ready.plan.cfg.sample_rate, ready.plan.cfg.timing(), ready.job.seconds);
         let float32 = ready.job.wav_format == kestrel::wav::SampleFormat::Float32;
         let (bytes, exact) = ktracks::output_bytes(if merged { 1 } else { kept }, secs, ready.plan.cfg.sample_rate, format.ext, float32);
         style::status(
@@ -1375,18 +1373,22 @@ fn step_tracks(io: &mut dyn Io, scan: &TrackScan, at: (u8, u8)) -> Step<Tracks> 
 
     let setups = scan.of_kind(TrackKind::Setup).count();
     let mut setup = SetupTracks::Apply;
-    if setups > 0 {
+    // Note tracks that send controllers other note tracks could share.
+    let senders = scan.of_kind(TrackKind::Notes).filter(|&t| scan.tracks[t].controls > 0).count();
+    if setups > 0 || (senders > 0 && all > 1) {
         style::say(vec![c(
             format!(
-                "{} setup track{}: controllers, programs and bends with no notes of {}.",
+                "{} setup track{} (controllers, programs and bends, no notes) and {} track{} with notes and controllers.",
                 style::thousands(setups as u64),
                 plural(setups),
-                if setups == 1 { "its own" } else { "their own" }
+                style::thousands(senders as u64),
+                plural(senders)
             ),
             DIM,
         )]);
-        option("Enter", "apply to every track", "as a render of the whole file would");
-        option("2", "ignore", "each track hears only its own");
+        option("Enter", "setup tracks apply to every track", "and each track's own controllers to itself");
+        option("2", "ignore setup tracks", "each track hears only its own");
+        option("3", "share by channel", "each track hears every track's controllers on its channels, as the whole file does");
         loop {
             prompt();
             let Some(line) = io.line() else {
@@ -1398,7 +1400,11 @@ fn step_tracks(io: &mut dyn Io, scan: &TrackScan, at: (u8, u8)) -> Step<Tracks> 
                     setup = SetupTracks::Ignore;
                     break;
                 }
-                _ => style::error("Press Enter to apply them, or type 2 to ignore them."),
+                "3" => {
+                    setup = SetupTracks::Channel;
+                    break;
+                }
+                _ => style::error("Press Enter, or type 2 or 3."),
             }
         }
     }
@@ -2292,7 +2298,7 @@ fn joined(flag: &str, path: &Path) -> OsString {
 /// clap's message without its usage block, which describes `kestrel render`
 /// positionals the guided renderer fills in itself.
 /// A word in the typed flags that is neither a flag nor a flag's value, such
-/// as the "on" in `--dc-blocker on`. clap takes it as the MIDI, and then names
+/// as the "on" in `--note-grid on`. clap takes it as the MIDI, and then names
 /// the real MIDI, which comes last, as the unexpected argument (reported
 /// against 1.2.1, 2026-09-26). `argv` ends in `-- <midi>`; parsed without it,
 /// a stray word is what fills the MIDI's place.
@@ -2371,7 +2377,7 @@ fn step_flags(
     )]);
     if midi.extended_keys {
         style::say(vec![c(
-            "This file has note keys over 127, so it is written for the 31-EDO template: \
+            "This file has note keys over 127 and scale/octave tuning, so it is written for the 31-EDO template: \
              --31edo is added, and it is played as written.",
             DIM,
         )]);
@@ -2449,7 +2455,7 @@ fn step_flags(
                 match stray_word(&argv) {
                     Some(w) => style::error(format!(
                         "\"{w}\" is not a flag or a value for one. Switches such as \
-                         --dc-blocker take no value: type them on their own."
+                         --note-grid take no value: type them on their own."
                     )),
                     None => style::error(clap_message(&e)),
                 }
@@ -2778,7 +2784,14 @@ fn outcome_panel(
                 vec![
                     label("Voices"),
                     s(style::thousands(sum.peak_voices)),
-                    c(" at peak   stolen ", DIM),
+                    c(
+                        if sum.peak_effective_voices > sum.peak_voices {
+                            format!(" at peak ({} effective)   stolen ", style::thousands(sum.peak_effective_voices))
+                        } else {
+                            " at peak   stolen ".into()
+                        },
+                        DIM,
+                    ),
                     s(style::thousands(sum.stolen)),
                     c("   dropped ", DIM),
                     s(style::thousands(sum.dropped)),
@@ -2949,7 +2962,8 @@ mod tests {
         w.raw_track(vec![(0, vec![0xB0, 7, 80]), (0, vec![0xB1, 10, 20])]);
         w.raw_track(notes(0, 0));
         w.raw_track(notes(1, 240));
-        w.raw_track(notes(0, 480));
+        // Turns track 3's channel down, which only sharing by channel hears.
+        w.raw_track(notes(0, 480).into_iter().chain([(600, vec![0xB0, 7, 20])]).collect());
         w.save(&midi).unwrap();
 
         let mut io = Script {
@@ -2957,9 +2971,9 @@ mod tests {
                 // merged: MIDI, soundfont, all tracks, setup applied, default
                 // voices, one file, WAV, flags; then Home
                 "", "", "", "", "", "1", "1", "--backend cpu --seconds 2", "1",
-                // stems: tracks 3 to 4, setup applied, default voices, a file
-                // each, WAV, flags; then exit
-                "", "", "3-4", "", "", "2", "1", "--backend cpu --seconds 2", "2",
+                // stems: tracks 3 to 4, controllers shared by channel, default
+                // voices, a file each, WAV, flags; then exit
+                "", "", "3-4", "3", "", "2", "1", "--backend cpu --seconds 2", "2",
             ]
             .into(),
             files: [vec![midi.clone()], vec![font.clone()], vec![midi.clone()], vec![font.clone()]].into(),
@@ -2983,7 +2997,7 @@ mod tests {
         // Enter at the voices step is the per-track default, which the
         // command line does not share.
         cli(&cli_merged.join("song.wav"), &["--tracks", "all", "--merge", "--max-voices", "60000000"]);
-        cli(&cli_stems, &["--tracks", "3-4", "--max-voices", "60000000"]);
+        cli(&cli_stems, &["--tracks", "3-4", "--setup-tracks", "channel", "--max-voices", "60000000"]);
 
         let (a, b) = (files(&merged), files(&cli_merged));
         assert_eq!(a.len(), 1);
@@ -2993,6 +3007,10 @@ mod tests {
         let names: Vec<&str> = a.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["3.wav", "4.wav"]);
         assert!(a == b, "the guided stems differ from the command's");
+        let apply = dir.join("cli_apply");
+        std::fs::create_dir_all(&apply).unwrap();
+        cli(&apply, &["--tracks", "3-4", "--max-voices", "60000000"]);
+        assert!(files(&apply.join("song"))[0].1 != a[0].1, "track 3 does not hear track 5's controller");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3141,12 +3159,12 @@ mod tests {
             v.extend(["--", "D:\\midis\\song.mid"].map(OsString::from));
             v
         };
-        let with_on = argv(&["--dc-blocker", "on"]);
+        let with_on = argv(&["--note-grid", "on"]);
         assert!(parse_render(with_on.clone()).is_err());
         assert_eq!(stray_word(&with_on).as_deref(), Some("on"));
         // A flag's own value is not stray, and a line with none has nothing to name.
-        assert_eq!(stray_word(&argv(&["--dc-blocker", "--volume", "50"])), None);
-        assert!(parse_render(argv(&["--dc-blocker", "--volume", "50"])).is_ok());
+        assert_eq!(stray_word(&argv(&["--note-grid", "--volume", "50"])), None);
+        assert!(parse_render(argv(&["--note-grid", "--volume", "50"])).is_ok());
     }
 
     /// A resumed render's done screen listed no flags (2026-10-06: "I passed --dc-blocker and
@@ -3160,15 +3178,15 @@ mod tests {
         // The guided renderer's: soundfonts and output joined, the flags, then `--` and the MIDI.
         let guided = argv(&[
             "kestrel", "render", "--soundfont=D:\\fonts\\a.sf2", "--soundfont=D:\\fonts\\b.sfz", "--out=D:\\out\\x.opus",
-            "--max-voices=1048576", "--dc-blocker", "--volume", "80", "--", "D:\\midis\\BPM=RT Uncut.mid",
+            "--max-voices=1048576", "--note-grid", "--volume", "80", "--", "D:\\midis\\BPM=RT Uncut.mid",
         ]);
-        assert_eq!(flags_of_command(&guided, midi), ["--max-voices=1048576", "--dc-blocker", "--volume", "80"]);
+        assert_eq!(flags_of_command(&guided, midi), ["--max-voices=1048576", "--note-grid", "--volume", "80"]);
         // A command line's: the MIDI first, short flags with one value or several, in any order.
         let cli = argv(&[
-            "kestrel", "render", "D:\\midis\\BPM=RT Uncut.mid", "-s", "a.sf2", "b.sfz", "-o", "x.opus", "--dc-blocker",
+            "kestrel", "render", "D:\\midis\\BPM=RT Uncut.mid", "-s", "a.sf2", "b.sfz", "-o", "x.opus", "--note-grid",
             "--volume", "80", "--ceiling-db", "-1",
         ]);
-        assert_eq!(flags_of_command(&cli, midi), ["--dc-blocker", "--volume", "80", "--ceiling-db", "-1"]);
+        assert_eq!(flags_of_command(&cli, midi), ["--note-grid", "--volume", "80", "--ceiling-db", "-1"]);
         let long = argv(&["kestrel", "render", "--soundfont", "a.sf2", "--out", "x.wav", "--seconds", "3", "m.mid"]);
         assert_eq!(flags_of_command(&long, Path::new("m.mid")), ["--seconds", "3"]);
         // No flags is none.
@@ -3177,7 +3195,7 @@ mod tests {
         // And what the screen does with them: they are on it.
         let lines: Vec<String> = flag_lines(&flags_of_command(&guided, midi), 76).iter().map(|l| style::plain(l)).collect();
         let all = lines.join("\n");
-        assert!(all.contains("--dc-blocker") && all.contains("--volume 80") && !all.contains("none"), "{all}");
+        assert!(all.contains("--note-grid") && all.contains("--volume 80") && !all.contains("none"), "{all}");
     }
 
     /// A Windows user's report, 2026-10-03: the device max says what it is a limit of,
@@ -3361,7 +3379,11 @@ mod tests {
         kestrel::testkit::simple_sf2(&font, 48_000).unwrap();
         let midi = dir.join("wide.mid");
         let mut w = MidiWriter::new(480);
-        w.raw_track(vec![(0, vec![0x90, 155, 90]), (100, vec![0x80, 155, 0])]);
+        // A template file: a key over 127 and the lanes' scale/octave tuning.
+        let mut tune = vec![0xF0, kestrel::edo31::TUNING[0].len() as u8 + 1];
+        tune.extend_from_slice(&kestrel::edo31::TUNING[0]);
+        tune.push(0xF7);
+        w.raw_track(vec![(0, tune), (0, vec![0x90, 155, 90]), (100, vec![0x80, 155, 0])]);
         w.save(&midi).unwrap();
 
         let mut io = Script {
@@ -3401,6 +3423,16 @@ mod tests {
             let path = dir.join(name);
             let mut w = MidiWriter::new(480);
             let mut ev = Vec::new();
+            if kind == "wide" {
+                // A template file carries the lanes' scale/octave tuning, which
+                // is how it is told from a file that only has keys over 127.
+                for m in kestrel::edo31::TUNING {
+                    let mut msg = vec![0xF0, m.len() as u8 + 1];
+                    msg.extend_from_slice(&m);
+                    msg.push(0xF7);
+                    ev.push((0, msg));
+                }
+            }
             for i in 0..12u64 {
                 let key = match kind {
                     "wide" => 155 + i as u8 * 2,

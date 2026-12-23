@@ -48,38 +48,49 @@
 //!   time-major reads its variant slot at the note-off (see THE PLAN, "Step 1").
 //! - No fixed point and no partitioned FFT, so none of their rounding.
 
-[2] src/merlin/keymajor.rs:62
+[2] src/merlin/keymajor.rs:63
 /// `MerlinSynth::plan_note`'s ceiling on section 3b's scalar, past which a note
 /// is released on the head instead of through a kernel. The same number, so the
 /// two choose the same path for every note.
 
-[3] src/merlin/keymajor.rs:67
+[3] src/merlin/keymajor.rs:68
 /// The device's filter buses, which set the window: `filters * (window +
 /// carry)` frames of two f32s.
 
-[4] src/merlin/keymajor.rs:74
+[4] src/merlin/keymajor.rs:72
+/// What one run of a key's buses may take, past which the records of the
+/// buses it has no room for go in runs of their own after it. wgpu's ceiling
+/// on one storage binding on every backend, fixed here rather than read from
+/// the device, so where a key splits is the same on every machine; a key that
+/// fits renders as it always did. A file whose channels' CC7 and CC11 move
+/// apart makes a bus for each gain group and filter: a merge of 9,000 tracks
+/// asked for 1,143 buses on one key, 13.7 GB (2026-11-07). A bus is linear in
+/// what is added to it, so a bus's records split across runs sum to the same
+/// sound, to the rounding of the order.
+
+[5] src/merlin/keymajor.rs:95
 /// Sustains kept on the host from one window to the next, so a waveform heard
 /// across windows is rendered once.
 
-[5] src/merlin/keymajor.rs:78
+[6] src/merlin/keymajor.rs:99
 /// Slices read and planned side by side, at most, before they are handed over
 /// in key order.
 
-[6] src/merlin/keymajor.rs:82
+[7] src/merlin/keymajor.rs:103
 /// The most records planned side by side: what a window's planning holds at
 /// once, about 200 bytes a record with its hand-over copies.
 
-[7] src/merlin/keymajor.rs:86
+[8] src/merlin/keymajor.rs:107
 /// The most of one key's records in one plan, `Config::merlin_km_slice_records`'s
 /// default. A key denser than this in a window is planned in slices, in record
 /// order, each with its own entries.
 
-[8] src/merlin/keymajor.rs:94
+[9] src/merlin/keymajor.rs:115
 /// Bytes of prepared windows the parsed render hands the device's thread
 /// ahead of what it has put, so the host prepares the next key while the
 /// device works on this one, inside a budget.
 
-[9] src/merlin/keymajor.rs:99
+[10] src/merlin/keymajor.rs:120
 /// What the packing thread has handed the device's thread and the device has
 /// not yet put, bounded by a limit however many windows that is.
 ///
@@ -89,160 +100,193 @@
 /// and the render looked frozen, with no error, for a person who had been
 /// watching a bar (found 2026-11-01, older than the pool).
 
-[10] src/merlin/keymajor.rs:124
+[11] src/merlin/keymajor.rs:145
     /// Wait for room for `bytes` and take it. Always room when nothing is held,
     /// so a window larger than the limit still goes. False once the device's
     /// thread is gone: nothing is waiting for the window.
 
-[11] src/merlin/keymajor.rs:155
+[12] src/merlin/keymajor.rs:176
 /// Closes an `Ahead` when dropped, so the device's thread closes it whether it
 /// finishes, fails or panics.
 
-[12] src/merlin/keymajor.rs:165
+[13] src/merlin/keymajor.rs:186
 /// Sustains longer than this are rendered on the host rather than by the
 /// device's kernel builder, whose time is its longest note's.
 
-[13] src/merlin/keymajor.rs:187
+[14] src/merlin/keymajor.rs:208
 /// Marks a sustain segment's entry in `plan_key`, whose release buckets are
 /// the number alone.
 
-[14] src/merlin/keymajor.rs:191
+[15] src/merlin/keymajor.rs:212
+/// `p` with its envelope flat at one from the first frame: full level at once
+/// (an attack that crosses on its first step), and a decay that settles at
+/// once on a sustain of one. The waveform it renders is the note with no
+/// envelope, which an early release plays at its own level (`plan_key`).
+
+[16] src/merlin/keymajor.rs:220
+/// An entry key's flag for a continuation's kernel, released at the splice
+/// frame below it (`plan_key`).
+
+[17] src/merlin/keymajor.rs:224
 /// Records of a key the parsed render plans and packs side by side at once,
 /// a batch of whole windows, unless one window alone holds more.
 
-[15] src/merlin/keymajor.rs:196
+[18] src/merlin/keymajor.rs:229
 /// The constants time-major merlin derives from the bank and the config, which
 /// a note's plan depends on.
 
-[16] src/merlin/keymajor.rs:207
+[19] src/merlin/keymajor.rs:240
     /// Frames of a sustain segment, a whole number of partitions: zero on the
     /// reference, whose heads stay whole, and where the config turns them off.
 
-[17] src/merlin/keymajor.rs:213
+[20] src/merlin/keymajor.rs:246
     /// As `MerlinSynth::new` sets them, less the cap one storage binding puts
     /// on the ring: there is no ring here.
 
-[18] src/merlin/keymajor.rs:239
+[21] src/merlin/keymajor.rs:272
     /// Whole segments of a body `frames` long, for a note whose gain holds
     /// still: a segment's impulse carries one gain, where a head can ramp.
 
-[19] src/merlin/keymajor.rs:261
+[22] src/merlin/keymajor.rs:294
 /// What a note of one voice needs that does not depend on how long it is held:
 /// `MerlinSynth::voice_index`'s memo row.
 
-[20] src/merlin/keymajor.rs:272
+[23] src/merlin/keymajor.rs:299
+    /// The voice's filter group when its filter moves (`MovingFilter`), 0 when
+    /// it stands still.
+
+[24] src/merlin/keymajor.rs:308
 /// One waveform of a key: what its sustain is rendered from, and how much of it
 /// the key's notes read.
 
-[21] src/merlin/keymajor.rs:283
+[25] src/merlin/keymajor.rs:321
     /// Sustains it takes in the pool: its left and right, end to end, for one
     /// made of a stereo sample.
 
-[22] src/merlin/keymajor.rs:352
+[26] src/merlin/keymajor.rs:390
 /// The renderer. Holds what is shared across keys: the filters in first-seen
 /// order, which fixes the order groups are added in, and the bank's filterless
 /// params table kernels are rendered through.
 
-[23] src/merlin/keymajor.rs:362
+[27] src/merlin/keymajor.rs:400
+    /// For each filter that moves, its resting `[cutoff cents, resonance cB,
+    /// reach]` (`FilterKey::moving`); `None` for one that stands still.
+
+[28] src/merlin/keymajor.rs:403
     /// The convolution on the device, in place of adding every kernel frame
     /// here. `None` is the reference.
 
-[24] src/merlin/keymajor.rs:365
+[29] src/merlin/keymajor.rs:406
     /// Sustain renders by waveform, inside `SUSTAIN_CACHE_BYTES`.
     /// `(cache, bytes held)`, behind a lock so windows prepare side by side.
     /// What it holds changes only how often a waveform is rendered.
 
-[25] src/merlin/keymajor.rs:370
+[30] src/merlin/keymajor.rs:411
     /// The voice rows taken on so far, and what each needs, for the streamed
     /// render; and whether its device buses are made.
 
-[26] src/merlin/keymajor.rs:425
+[31] src/merlin/keymajor.rs:483
+            // A note whose attack or decay changed under it settles where its
+            // replayed envelope does, if that is later.
+
+[32] src/merlin/keymajor.rs:491
             // The command's waveform words are the voice row's; the per-note
             // words `WaveKey` does not read.
 
-[27] src/merlin/keymajor.rs:431
+[33] src/merlin/keymajor.rs:497
     /// Render every note the bucket pass filed, here, the whole song as one
     /// window, into one interleaved stereo master: the reference.
 
-[28] src/merlin/keymajor.rs:500
+[34] src/merlin/keymajor.rs:518
+            // The parsed render's log says which of these are the host's: none
+            // is the device's own time, which only its timestamps have.
+
+[35] src/merlin/keymajor.rs:569
     /// Take on voice rows the pass has made, their filters interned in voice
     /// order as they always were, and grow the device's buses if a new filter
     /// came with them.
 
-[29] src/merlin/keymajor.rs:516
+[36] src/merlin/keymajor.rs:585
     /// One sealed window of `key`, the current key, on the device, added into
     /// the song's master there. Its records are planned a slice at a time, a
     /// slice being at most `SLICE_RECORDS` records, slices side by side up to
     /// `BATCH_RECORDS` and handed over in record order; so what is held at once
     /// is bounded by those, however dense the window is.
 
-[30] src/merlin/keymajor.rs:540
+[37] src/merlin/keymajor.rs:609
     /// A window's `n` records of the current key, planned by `plan` a slice
     /// at a time and handed over in record order.
 
-[31] src/merlin/keymajor.rs:557
+[38] src/merlin/keymajor.rs:626
     /// A window's `n` records of the current key, planned by `plan` a slice
     /// at a time, slices side by side up to `BATCH_RECORDS`, built and packed
     /// in record order: everything but the device's part, so windows prepare
     /// side by side while the device works.
 
-[32] src/merlin/keymajor.rs:594
+[39] src/merlin/keymajor.rs:663
     /// The next key: its buses and filter state clear. The voice rows and the
     /// filter table are the whole file's, numbered in the order the parse made
     /// them.
 
-[33] src/merlin/keymajor.rs:604
+[40] src/merlin/keymajor.rs:673
     /// One key's plan for the window, packed for the device with pools of its
     /// own: its waveforms and kernels built, its impulses from the window's
     /// start, its heads clipped to the window. On any thread.
 
-[34] src/merlin/keymajor.rs:628
+[41] src/merlin/keymajor.rs:697
     /// Pass one over a key: every window planned, only for the waveforms and
     /// kernels the key reads, each waveform as long as its longest need; then
     /// each built once, side by side, and laid end to end in pools the
     /// device holds for the key's windows.
 
-[35] src/merlin/keymajor.rs:657
+[42] src/merlin/keymajor.rs:726
         // The key's waveforms and entries in first-seen order, window by
         // window, which the pools are laid out in.
 
-[36] src/merlin/keymajor.rs:694
+[43] src/merlin/keymajor.rs:763
             // Rendered on the device into its pool: each waveform's command
             // through the filterless table, or, where the voice's own
             // captured row differs from the table's, through a copy with that
             // row in place -- the first copy whose row is free or the same,
             // so a few copies hold every variant. One pass per table.
 
-[37] src/merlin/keymajor.rs:702
+[44] src/merlin/keymajor.rs:771
             // Most sustains are a pure function of their frame and go to the
             // device's frame-parallel pass, whatever their length. The rest
             // take the voice path below.
 
-[38] src/merlin/keymajor.rs:712
+[45] src/merlin/keymajor.rs:775
+            // A sustain the frame-parallel pass can render: not one with an
+            // attack or decay change to replay.
+
+[46] src/merlin/keymajor.rs:784
             // The longest few here, side by side: the device renders a
             // note's blocks one after another, so its time is the longest
             // note's, and these are a sliver of the frames.
+            // And gliding notes, and notes whose attack or decay changed under
+            // them, both few: the device's voice path glides only behind a
+            // pipeline of its own, and neither device path replays a change.
 
-[39] src/merlin/keymajor.rs:770
+[47] src/merlin/keymajor.rs:846
         // Each kernel as `Kernel::segment` would cut it from its sustain, for
         // the device to cut.
 
-[40] src/merlin/keymajor.rs:797
+[48] src/merlin/keymajor.rs:873
     /// Pass two over a run of a key's windows: pass one's plans, each part's
     /// slices in order, packed against the key's pools; every slice of a batch
     /// of parts side by side, up to `KEY_BATCH_RECORDS` notes, then handed to
     /// `send` a part at a time in order. Stops early, returning false, when
     /// `send` does.
 
-[41] src/merlin/keymajor.rs:839
+[49] src/merlin/keymajor.rs:915
     /// One slice's plan packed against the key's pools, and what it counted.
     /// On any thread.
 
-[42] src/merlin/keymajor.rs:863
+[50] src/merlin/keymajor.rs:939
     /// One waveform rendered through the filterless table with the voice's
     /// own captured row in place, `frames` long.
 
-[43] src/merlin/keymajor.rs:880
+[51] src/merlin/keymajor.rs:956
     /// One key's notes that reach `[w0, w1)`: their waveforms, the entries
     /// whose impulses land there, and the (filter) groups in filter order --
     /// the order filters were first seen, a function of the records alone.
@@ -253,134 +297,170 @@
     /// its group is found by filter. Each comes with the frames from its
     /// note-off to the CC120 that cuts its tail, `NO_CUT` for none.
 
-[44] src/merlin/keymajor.rs:958
+[52] src/merlin/keymajor.rs:1049
+            // A continuation of a tail CC72 moved under: nothing but its
+            // release from the splice on, a kernel released there at the gain
+            // that carries the level on, faded in as the piece before it
+            // fades out: the same kernel at the opposite gain, stopped where it
+            // starts, so the two add to a ramp from nothing. Stopped in turn
+            // where the next change or a CC120 comes.
+
+[53] src/merlin/keymajor.rs:1082
             // A note's segments that start in this window: the sustain as it
             // is, `seg` frames from each whole `seg` of its body, each a kernel
             // of its own that the density of its (block, entry) pairs sends to
             // a transform or to `direct`. The head starts where they stop.
 
-[45] src/merlin/keymajor.rs:968
+[54] src/merlin/keymajor.rs:1092
                         // Plain to its end, however far `dj` is: nothing here
                         // is released.
 
-[46] src/merlin/keymajor.rs:976
+[55] src/merlin/keymajor.rs:1100
             // Section 3b's scalar, once a note: it decides the branch below
             // and it is the impulse's gain.
 
-[47] src/merlin/keymajor.rs:980
+[56] src/merlin/keymajor.rs:1104
             // `plan_note`'s branch for a note held so far past `Dj` that the
             // kernel would need amplifying past `MAX_KERNEL_GAIN`.
 
-[48] src/merlin/keymajor.rs:990
+[57] src/merlin/keymajor.rs:1114
                 // Its release on the head as far as a CC120 lets it, then a
                 // damp; the head alone has it, so there is no kernel to stop.
 
-[49] src/merlin/keymajor.rs:1097
+[58] src/merlin/keymajor.rs:1156
+                // A note whose attack or decay changed under it reads its
+                // replayed envelope.
+
+[59] src/merlin/keymajor.rs:1174
+            // An early release's stretch `[D, end)` in this window, if any:
+            // see below.
+
+[60] src/merlin/keymajor.rs:1222
+            // A note let go before its envelope settles (`Config::
+            // merlin_km_early_release`): from its note-off `D` to the kernel's
+            // reference `Dj` the kernel is the note's waveform `A` at one
+            // scale `s`, still carrying the attack's rise, where the per-voice
+            // backend releases from the level it had reached: `R[n] env(D - 1)
+            // r^(n - D + 1)`, `R` the same note with a flat envelope. Two head
+            // pieces over `[D, Dj)` make it that: `A` at `-s`, held (`r` one),
+            // and `R` at `env(D - 1)` releasing at `r`. From `Dj` on the kernel
+            // is the note already. In pieces of at most `u16::MAX` frames, the
+            // head's release length; to a CC120's cut, if one comes first.
+
+[61] src/merlin/keymajor.rs:1269
     /// A plan's waveforms -- rendered through the filterless table with the
     /// voice's own captured row in place, as long as the plan reads, and kept
     /// for later windows inside a budget -- and its entries' kernels,
     /// `Kernel::segment` of them, the cut time-major caches.
 
-[50] src/merlin/keymajor.rs:1120
+[62] src/merlin/keymajor.rs:1292
                 // Grown at least twice over what was held, so a waveform a
                 // later window reads further renders a few times, not once a
                 // window.
 
-[51] src/merlin/keymajor.rs:1150
+[63] src/merlin/keymajor.rs:1322
         // `from_rendered` reads the release and `flat_from` from the row at
         // the command's index, so a one-row table takes it at zero.
 
-[52] src/merlin/keymajor.rs:1168
+[64] src/merlin/keymajor.rs:1340
     /// One key, the whole song, here: plan it, render the waveforms it reads,
     /// and add each group into the master.
 
-[53] src/merlin/keymajor.rs:1238
+[65] src/merlin/keymajor.rs:1410
     /// This plan cut by waveform, a plan for each of `n` classes of `class_of`:
     /// a wave's entries, impulses and heads go with it, each in its old order,
     /// and the counts go with the first.
 
-[54] src/merlin/keymajor.rs:1278
+[66] src/merlin/keymajor.rs:1450
 /// Some of the slices of window `w`, planned; `ends` on the last of them, whose
 /// handing-over ends the window.
 
-[55] src/merlin/keymajor.rs:1286
+[67] src/merlin/keymajor.rs:1458
 /// A prepared window onto the device, in the order windows are submitted,
 /// and the window ended there if this was the last of it. Returns the seconds
 /// putting and ending it.
 
-[56] src/merlin/keymajor.rs:1305
+[68] src/merlin/keymajor.rs:1477
 /// A key's sustains for the device's kernel builder: each job's command and
 /// frames through `table`, at its word in the pool.
 
-[57] src/merlin/keymajor.rs:1320
+[69] src/merlin/keymajor.rs:1492
     /// The next key, with the coefficients of the filters it uses, which
     /// are its buses in that order, at windows of these frames.
 
-[58] src/merlin/keymajor.rs:1323
+[70] src/merlin/keymajor.rs:1495
     /// The next key, streamed: its filters so far, its windows' frames, and
     /// room for the filters its buses may yet take.
 
-[59] src/merlin/keymajor.rs:1335
+[71] src/merlin/keymajor.rs:1500
+    /// Each bus's gain group, and its moving filter if it has one, after the
+    /// buses are set.
+
+[72] src/merlin/keymajor.rs:1503
+    /// The windows that follow are a channel's bent notes; with their moving
+    /// filters' clock, groups and reach in `tau` when they have any.
+
+[73] src/merlin/keymajor.rs:1511
     /// The window just before was `index` of `key`: what the progress is told
     /// when the device has had it.
 
-[60] src/merlin/keymajor.rs:1349
+[74] src/merlin/keymajor.rs:1525
 /// A window ready for the device: its packs in order, and what preparing it
 /// counted.
 
-[61] src/merlin/keymajor.rs:1360
+[75] src/merlin/keymajor.rs:1536
 /// The pool for a run of a key's windows: its sustains as the device renders them end
 /// to end, where each waveform is in it, and each kernel as the device cuts it
 /// from them.
 
-[62] src/merlin/keymajor.rs:1383
+[76] src/merlin/keymajor.rs:1559
 /// `part` cut by waveform, for a window that alone needs more than one pool:
 /// its waveforms in the order they appear, as many to a part as `budget`
 /// frames hold, a waveform and everything that reads it staying together. What
 /// a part writes adds into the window's buses like any other's, so it is one
 /// window read through several pools.
 
-[63] src/merlin/keymajor.rs:1410
+[77] src/merlin/keymajor.rs:1586
 /// Runs of `parts`, in order, each run's waveforms at their longest need within
 /// `budget` frames laid end to end; a part that alone needs more is cut by
 /// waveform into runs of its own. So a key's pool is bounded by the budget, not
 /// by how long its notes are held or how many waveforms a window reads, and a
 /// waveform two runs share is rendered for each.
 
-[64] src/merlin/keymajor.rs:1467
+[78] src/merlin/keymajor.rs:1643
 /// A plan's impulses and head pieces for the window at `w0`, each head reading
 /// its waveform at `at_wave[wave]`, `(offset, length)` in the sustain pool.
 
-[65] src/merlin/keymajor.rs:1493
+[79] src/merlin/keymajor.rs:1669
         // Notes of one waveform struck on one frame are one read: see `Fold`.
         // The index is in the key, so what ties keeps the planned order.
 
-[66] src/merlin/keymajor.rs:1506
+[80] src/merlin/keymajor.rs:1682
         // The device reads `log2(r)` in `split`, in f64 and rounded once; see
         // `kmconv.wgsl`'s `f_at`. A waveform's notes share `r`, and neighbours
         // are mostly one waveform.
 
-[67] src/merlin/keymajor.rs:1549
+[81] src/merlin/keymajor.rs:1725
 /// One group's output: where it starts, both channels, and the kernel and head
 /// frames it added.
 
-[68] src/merlin/keymajor.rs:1559
+[82] src/merlin/keymajor.rs:1735
 /// One group: every kernel at its impulses and every head correction, in f64
 /// over the group's extent, then through its biquad in f32 as `bus.wgsl` runs
 /// it, rung out past the end.
 
-[69] src/merlin/keymajor.rs:1591
+[83] src/merlin/keymajor.rs:1767
         // The filter rings on past the group's last note, and time-major's bus
         // filter runs on and plays it: cutting the group off at its extent was
         // a -62.5 dB burst on the first null, the frame after the last note of
         // a group ended (2026-10-22).
 
-[70] src/merlin/keymajor.rs:1603
+[84] src/merlin/keymajor.rs:1779
 /// What a biquad left in state `z` plays with nothing more going in, until the
 /// state is below anything an f32 mix can hold against a signal near one, or
 /// two seconds at most.
 
-[71] src/merlin/keymajor.rs:1618
+[85] src/merlin/keymajor.rs:1794
 /// `head.wgsl`'s `apply`, for a piece clipped from its note's own start: the
 /// same recurrences in the same precision, and an exact sum where the shader
 /// rounds into fixed point. Returns the frames it played.
@@ -393,20 +473,20 @@
 /// the first 45 s of the 44.75 M-note test file (2026-10-22). A reference
 /// should not carry that.
 
-[72] src/merlin/keymajor.rs:1653
+[86] src/merlin/keymajor.rs:1829
 /// `bus.wgsl`'s biquad: transposed direct form II, `b2 == b0`, from rest.
 /// Returns the state it ends in.
 
-[73] src/merlin/keymajor.rs:1670
+[87] src/merlin/keymajor.rs:1846
     /// Blocks its driver committed with events still to come, plus the first
     /// without: what the stream covers.
 
-[74] src/merlin/keymajor.rs:1680
+[88] src/merlin/keymajor.rs:1858
 /// The bucket pass through `driver`, to the end of the file. Windowed, every
 /// window is sealed at the end, for `BucketPass::take_ready`. `stop` ends it
 /// early, between blocks.
 
-[75] src/merlin/keymajor.rs:1719
+[89] src/merlin/keymajor.rs:1898
 /// The per-key render's window and the carry past it, fixed before the file
 /// is read so the pass can file by it: as long as the bus budget allows with a
 /// bus for each filter the soundfont's own regions have, to at most
@@ -414,7 +494,7 @@
 /// renders the same bytes on any machine. A file whose controllers make more
 /// filters than that grows the buses past the budget.
 
-[76] src/merlin/keymajor.rs:1737
+[90] src/merlin/keymajor.rs:1916
 /// The render thread, which runs the whole per-key render:
 ///
 /// 1. one time-ordered parse of the whole file through the real driver and the
@@ -431,35 +511,41 @@
 /// them; voice rows and filters are numbered over the whole file, in the order
 /// the parse makes them.
 
-[77] src/merlin/keymajor.rs:1815
+[91] src/merlin/keymajor.rs:1994
 /// Note-ons a key group of the parsed render holds at most, unless one key
 /// alone holds more. What a group holds is its records, at most this many
 /// times the layers a note has, at 40 bytes each, and copies fold first.
 
-[78] src/merlin/keymajor.rs:1823
+[92] src/merlin/keymajor.rs:2002
 /// Note-ons a group takes at most, whatever the last one folded to, so a
 /// sparse stretch cannot size a group that a dense one then overfills.
 
-[79] src/merlin/keymajor.rs:1835
+[93] src/merlin/keymajor.rs:2014
     /// A channel's bent notes: on the first of them the windows start adding
     /// into a master of their own, and with the last it is read back through
     /// this clock, from one `tau` to the other.
 
-[80] src/merlin/keymajor.rs:1870
+[94] src/merlin/keymajor.rs:2030
+    /// A key whose filters are known: their coefficients, its buses in order,
+    /// and each bus's gain group.
+
+[95] src/merlin/keymajor.rs:2052
 /// The parsed render's second half, on a thread of its own: each planned key's
 /// pools and windows handed to the device's thread, in key order. Nothing here
 /// reads what the render's thread changes between keys: a plan carries its
 /// waveforms by value, and `km` is only the shape and the bank's tables.
+/// `watched` is told of each run as its last hand-over goes: not the device
+/// done with it, and a key comes again for its bent and split runs.
 
-[81] src/merlin/keymajor.rs:1899
+[96] src/merlin/keymajor.rs:2083
             // Windows prepared side by side and handed to the device's thread
             // in order; it works on them while the next ones prepare.
 
-[82] src/merlin/keymajor.rs:1937
+[97] src/merlin/keymajor.rs:2138
 /// A voice row as the parsed render interns it: compared and hashed by its
 /// bytes, so one row stands for one sound.
 
-[83] src/merlin/keymajor.rs:1963
+[98] src/merlin/keymajor.rs:2166
 /// The per-key render fed by merlin's own MIDI front end, with no driver, no
 /// bucket store and no spill:
 ///
@@ -491,30 +577,30 @@
 /// the file. Records read the channel at the note's own frame (`keyrec`), not by
 /// gate tile.
 
-[84] src/merlin/keymajor.rs:2010
+[99] src/merlin/keymajor.rs:2221
     // A group's notes paired and its layers built on their own thread, the
     // next group's while this one renders; handed over one at a time, so at
     // most two groups are held.
 
-[85] src/merlin/keymajor.rs:2023
+[100] src/merlin/keymajor.rs:2236
     // Where the render's own thread and the device's thread spend the render,
     // behind `--profile`'s log: binning, planning, and handing the next key to
     // the packing thread, whose own stages come back in `PackTally`.
 
-[86] src/merlin/keymajor.rs:2030
+[101] src/merlin/keymajor.rs:2243
         // The device on a thread of its own, taking windows in order while the
         // next ones prepare here.
 
-[87] src/merlin/keymajor.rs:2033
+[102] src/merlin/keymajor.rs:2246
         // Bytes of prepared windows handed over and not yet put, bounded by
         // `AHEAD_BYTES` however many windows that is.
 
-[88] src/merlin/keymajor.rs:2116
+[103] src/merlin/keymajor.rs:2335
         // Packing on a thread of its own, taking keys in order as they are
         // planned, so the next batch bins and plans while this one packs. At
         // most one batch waits planned, so what is held is two batches' plans.
 
-[89] src/merlin/keymajor.rs:2127
+[104] src/merlin/keymajor.rs:2346
             // Groups of neighbouring keys, each sized by how many records the
             // last one's note-ons made: copies folding across tracks can't be
             // seen before a pass, and a file where they fold hard re-reads
@@ -522,40 +608,91 @@
             // never what is rendered. A key alone over the budget comes a part
             // at a time.
 
-[90] src/merlin/keymajor.rs:2180
+[105] src/merlin/keymajor.rs:2399
                         // Windows no note reaching them is still to come for,
                         // and no further than a record has reached: the rest
                         // of a key's ring-out waits for its last record.
 
-[91] src/merlin/keymajor.rs:2198
+[106] src/merlin/keymajor.rs:2417
             // A channel's bent notes on one key, after the key's others, with
             // the key's tables.
 
-[92] src/merlin/keymajor.rs:2248
+[107] src/merlin/keymajor.rs:2473
             // Voice rows are the group's own: no record of an earlier group is
             // left to read them, so the table does not grow with the song. The
             // filters stay the file's, in first-seen order.
 
-[93] src/merlin/keymajor.rs:2346
+[108] src/merlin/keymajor.rs:2549
+    // Not for a render stopped while its master was read back: the caller
+    // turns that one away.
+
+[109] src/merlin/keymajor.rs:2626
 /// A key group as merlin's front end hands it to the render: the group, each
 /// key's (voice rows, records), what the pass counted, its seconds, and how
 /// many records it made.
 
-[94] src/merlin/keymajor.rs:2355
-    /// The notes a bend moves under: `(key, channel, records)`, in the tables
-    /// of that key's other records, their frames in that channel's `tau`.
+[110] src/merlin/keymajor.rs:2635
+    /// The notes a bend or a gain moves under: `(key, (channel, pass kind),
+    /// records)`, in the tables of that key's other records, their frames in
+    /// that pass's `tau`. See `Clocks`.
 
-[95] src/merlin/keymajor.rs:2368
+[111] src/merlin/keymajor.rs:2641
+/// A pass whose notes a bend moves under: rendered unbent, read back at the
+/// channel's clock.
+
+[112] src/merlin/keymajor.rs:2644
+/// A pass whose notes a channel gain moves under: rendered at unity channel
+/// gain, multiplied by the channel's gain as it is read back.
+
+[113] src/merlin/keymajor.rs:2648
+/// Each channel's clocks for the passes its moved notes go to, by kind:
+/// `PASS_PITCH`, `PASS_GAIN`, or both.
+
+[114] src/merlin/keymajor.rs:2655
+    /// For each channel the gain moves on, the first channel whose pass of
+    /// each gained kind reads back the same, `[gain alone, pitch and gain]`:
+    /// those channels' notes share one pass a key. One large file drives four
+    /// channels with the same CC7 on every tick (2026-11-05).
+
+[115] src/merlin/keymajor.rs:2660
+    /// Each channel's gain group, 0 for none: one more than its curve's index
+    /// in `curves`, shared by channels whose curves match. A note only the
+    /// gain moves under stays in its key's own run, on a bus of its group,
+    /// which the window's mix multiplies by the curve. Past 255 groups a
+    /// channel's notes take a pass instead.
+
+[116] src/merlin/keymajor.rs:2667
+    /// Each channel's filter offset along the song (`Prepass::filters`), with
+    /// `Config::merlin_km_filter`; the channel's filter group, 0 for none, one
+    /// more than its index in `fcurves`, shared by channels whose offsets match.
+
+[117] src/merlin/keymajor.rs:2673
+    /// Notes a filter moved under that keep the one they were struck with:
+    /// past 255 groups.
+
+[118] src/merlin/keymajor.rs:2676
+    /// Notes a filter moves under in a bent pass, which read its schedule in
+    /// the pass's `tau`.
+
+[119] src/merlin/keymajor.rs:2680
+    /// Notes whose attack or decay CC73 or CC75 moved, replayed in a
+    /// waveform of their own.
+
+[120] src/merlin/keymajor.rs:2761
+    /// The pass a note of channel `ch` moved as `kind` goes to: its own
+    /// channel's, or the first channel's that reads back the same.
+
+[121] src/merlin/keymajor.rs:2788
 /// A streamed key's next records: what its tables gained, and the records,
 /// each reading the tables as they stand with these added.
 
-[96] src/merlin/keymajor.rs:2393
+[122] src/merlin/keymajor.rs:2813
 /// A key's records past what it may hold in memory, in a temporary file by the
 /// windows they reach, a record in each. Bins are written and read in order, so
 /// a window reads its records in the order they arrived, before those in memory,
 /// which arrived later.
 
-[97] src/merlin/keymajor.rs:2437
+[123] src/merlin/keymajor.rs:2857
 /// One key on its way to the packing thread: its records, its buses, and the
 /// windows handed over so far. A key whose group fits comes whole; a key alone
 /// over the budget comes a part at a time (`KeyPart`), and a window goes as soon
@@ -564,78 +701,135 @@
 /// the order it met its filters, and its records in the order they were handed
 /// over, which `keyparse::extract_par` says.
 
-[98] src/merlin/keymajor.rs:2449
+[124] src/merlin/keymajor.rs:2869
     /// Each of `recs`, the first and last window it reaches: worked out once,
     /// as a hand-over reads all of them.
 
-[99] src/merlin/keymajor.rs:2471
+[125] src/merlin/keymajor.rs:2889
+    /// A streamed key's most buses (`SPLIT_BYTES`), and the records whose bus
+    /// came past them, for `split_runs` once the key is done.
+
+[126] src/merlin/keymajor.rs:2895
 /// `plan_key`'s reach, as windows: the first and last a record reaches, its
 /// note-off, the steal fade, its release tail and one frame; and where it ends.
 
-[100] src/merlin/keymajor.rs:2479
+[127] src/merlin/keymajor.rs:2902
+/// A key's records whose buses one run has no room for (`SPLIT_BYTES`), in
+/// runs of their own after it, each over the whole song into the same master:
+/// their buses in bus-key order, as many a run as a full window holds
+/// (`BUS_BYTES`). Gives the key's tables back, and false if the packing thread
+/// has gone.
+
+[128] src/merlin/keymajor.rs:2959
     /// A key whose records are all here. Its buses are the filters they use, in
     /// filter order, so the window's end mixes them in the order it always did;
     /// a key with more of them than the render's window was sized for takes
     /// shorter windows of its own, down to the carry.
 
-[101] src/merlin/keymajor.rs:2498
+[129] src/merlin/keymajor.rs:2985
+    /// Whether this run's buses pass `split` bytes (`split_bytes`) at its
+    /// window.
+
+[130] src/merlin/keymajor.rs:2991
     /// A key that will come in parts, at the render's own windows: its filters
     /// are not known yet, so its buses have the room those windows were sized
-    /// for, and take them as they come.
+    /// for, and take them as they come, up to `split` bytes (`split_bytes`).
 
-[102] src/merlin/keymajor.rs:2546
+[131] src/merlin/keymajor.rs:3041
     /// A part's tables and voice rows taken on, new filters given buses in the
     /// order met; then its records.
 
-[103] src/merlin/keymajor.rs:2591
+[132] src/merlin/keymajor.rs:3057
+        // A gain group's buses as its records first reach them; a record whose
+        // bus there is no more room for waits for `split_runs`.
+
+[133] src/merlin/keymajor.rs:3104
     /// Windows up to `upto` to the packing thread, a batch of them at a time,
     /// planned here while the last is packed, or one window a batch of slices
     /// at a time, so what is planned and held is the budget, not the key. What
     /// reaches no further is dropped. `last` is the key's last. False when the
     /// packing thread has gone.
 
-[104] src/merlin/keymajor.rs:2599
+[134] src/merlin/keymajor.rs:3112
         // Only a window being handed over fixes where the key starts: until
         // then a note released late can start before any record so far.
 
-[105] src/merlin/keymajor.rs:2613
+[135] src/merlin/keymajor.rs:3115
+        // A bent pass's moving filters read their schedule in its `tau`: the
+        // groups its buses use, over the windows it covers. A pass the pitch
+        // never moves in keeps the song's rows, whose `tau` is the frame.
+
+[136] src/merlin/keymajor.rs:3136
         // How many of each run reach each window, then each window filled from
         // the runs that reach it, the windows side by side: records are nearly
         // in time order, so a window reads a few runs.
         // On this thread: it is milliseconds of work, and the pool is busy.
 
-[106] src/merlin/keymajor.rs:2667
+[137] src/merlin/keymajor.rs:3169
+        // Each bus's gain group, and for a moving filter its resting filter and
+        // filter group (`KmGpu::set_bus_curves`).
+
+[138] src/merlin/keymajor.rs:3204
             // This batch's windows' records on disk, after those in memory:
             // indices say the order a window takes them in.
 
-[107] src/merlin/keymajor.rs:2678
+[139] src/merlin/keymajor.rs:3215
             // A window's slices, by a hash of the note-on: records come in
             // note-off order, and what shares a start has to meet in one slice
             // to fold there (`Fold`).
 
-[108] src/merlin/keymajor.rs:2693
+[140] src/merlin/keymajor.rs:3230
                 // The runs side by side, each filing its own, then laid end to
                 // end: a slice's order is the records', on any number of threads.
 
-[109] src/merlin/keymajor.rs:2784
+[141] src/merlin/keymajor.rs:3322
 /// A record as the parsed render holds a group, 24 bytes where a `RunRec` is
 /// 40: its layer and its channel gains by index into its key's tables, and the
 /// cut in the top bit of `gid`. `KeyRecs::run` gives the `RunRec` back, its
 /// gains multiplied as `Layers::build` multiplies them.
 
-[110] src/merlin/keymajor.rs:2804
+[142] src/merlin/keymajor.rs:3339
+/// Where a `RunRec`'s gain group sits in its flags: the high byte, which the
+/// parsed path leaves free.
+
+[143] src/merlin/keymajor.rs:3343
+/// A bus by its filter, its filter group and its gain group: `filter << 16 |
+/// filter group << 8 | gain group`, so a key's buses sorted are its filters in
+/// order, each followed by its groups.
+
+[144] src/merlin/keymajor.rs:3350
+/// A key's bus for each bus key: by filter for the buses with no gain group,
+/// by a short list for the few that have one.
+
+[145] src/merlin/keymajor.rs:3391
 /// A record's channel at each end: its gains at the note-on and the note-off,
 /// and the frame of the CC120 that cuts its tail, `u64::MAX` for none.
+/// A note's channel gains at its note-on and its note-off, the frame of the
+/// CC120 that cuts its tail (`u64::MAX` for none), and its gain group (see
+/// `Clocks::group`), 0 for none.
+///
+/// And, for a continuation of a tail CC72 moved under (`Config::
+/// merlin_km_release`), the frame it starts at and its gain against its own
+/// kernel; `u64::MAX` and 0 for an ordinary note.
 
-[111] src/merlin/keymajor.rs:2808
+[146] src/merlin/keymajor.rs:3402
 /// One key's records of a group, and the tables they index: each layer's
 /// voice row and own gains, and each note's channel ends.
 
-[112] src/merlin/keymajor.rs:2822
+[147] src/merlin/keymajor.rs:3421
     /// Frames from a record's note-off to the CC120 that cuts its tail, or
     /// `NO_CUT`.
 
-[113] src/merlin/keymajor.rs:2847
+[148] src/merlin/keymajor.rs:3430
+    /// For a continuation of a tail CC72 moved under: frames from its note-off
+    /// to where it starts, and its gain against its kernel. `NO_CUT` for an
+    /// ordinary record.
+
+[149] src/merlin/keymajor.rs:3441
+    /// A record's tail as the windows must reach it: a continuation's starts
+    /// where its splice is.
+
+[150] src/merlin/keymajor.rs:3466
 /// One key group through merlin's front end: its notes paired, then each
 /// key's layers built on a worker, its voice rows numbered locally in the
 /// order its notes arrive. The render renumbers them in key order, so the
@@ -645,10 +839,11 @@
 /// time as they are released, each saying how far it vouches for; the group
 /// returned holds no records.
 ///
-/// With `warps`, each channel's clock, a note a bend moves under before its tail
-/// is over is built unbent and goes to the group's `warped`.
+/// With `clocks`, a note a bend moves under before its tail is over is built
+/// unbent, and one a channel gain moves under at unity channel gain, and goes
+/// to the group's `warped`, in a pass of that kind.
 
-[114] src/merlin/keymajor.rs:2862
+[151] src/merlin/keymajor.rs:3482
     // Each pairing's notes built into layers on its worker as they are
     // released, never held: its keys' voice rows numbered locally in the
     // order each key's notes arrive, then renumbered in key order by the
@@ -658,23 +853,68 @@
     // delays and own gains kept, and every later note of it takes them, the
     // gains multiplied as `Layers::build` multiplies them.
 
-[115] src/merlin/keymajor.rs:2927
+[152] src/merlin/keymajor.rs:3531
+        // CC73 and CC75 changes before the note's release (`Config::
+        // merlin_km_envelope`), each at the tile the per-voice backend would
+        // reload the voice's params on, from the note-on, on a whole tile of
+        // the note's own: what its layers' attacks and decays are replayed
+        // with (`Layers::schedule`), at most four.
+
+[153] src/merlin/keymajor.rs:3584
         // A note the channel's pitch moves under, before its tail is over,
         // leaves its bend to the clock.
 
-[116] src/merlin/keymajor.rs:2962
+[154] src/merlin/keymajor.rs:3602
+        // A note the channel's gain moves under, before its tail is over,
+        // leaves its channel gain to the pass. The tail is the sound's own,
+        // which a gain does not change.
+        // A bent note on a channel whose gain moves at all goes the same way
+        // whether or not the gain moves under it, so the channel's bent notes
+        // are one pass a key, not two: the curve is the channel's gain at
+        // every frame, a note's own included.
+
+[155] src/merlin/keymajor.rs:3625
+        // A note its channel's CC74 or CC71 moves under, before its tail is over,
+        // goes on a bus of its resting filter and the channel's filter group;
+        // in a bent pass too, whose buses read the schedule in its `tau`
+        // (`KmGpu::warp_filter_rows`). Not one past the 255th group.
+
+[156] src/merlin/keymajor.rs:3649
+        // CC72 changes inside a released note's tail (`Config::
+        // merlin_km_release`): not under a moving bend, whose tail plays in
+        // `tau`, nor a note CC120 cut, nor a linear release, whose tail the
+        // splice's gain does not describe.
+
+[157] src/merlin/keymajor.rs:3662
+            // The layer's tail in pieces: each CC72 change inside it stops the
+            // piece before (a cut there, as a CC120 is) and starts a
+            // continuation at the new rate, released where the change is, at
+            // the gain that carries the level on: `env(d - 1) / env(E)` times
+            // every rate to the power of the frames it ran.
+            // At most eight splices a tail, held on the stack: this runs for
+            // every note.
+
+[158] src/merlin/keymajor.rs:3671
+            // Not a layer whose attack or decay changed under it: the gain
+            // below reads the note-on's envelope.
+
+[159] src/merlin/keymajor.rs:3685
+                    // A kernel's release reference cannot be inside the attack
+                    // or decay; a tail that young keeps its rate.
+
+[160] src/merlin/keymajor.rs:3722
     // What a part's tables have gained since the last, its records, and how
     // far the parser vouches for.
 
-[117] src/merlin/keymajor.rs:3025
+[161] src/merlin/keymajor.rs:3785
     /// Stops the passes at their next block and waits for the render, so the
     /// key streams and the spill files go with it.
 
-[118] src/merlin/keymajor.rs:3039
+[162] src/merlin/keymajor.rs:3799
     /// The whole song's master: the CPU reference's when the backend is made,
     /// the device's once the last key is done.
 
-[119] src/merlin/keymajor.rs:3046
+[163] src/merlin/keymajor.rs:3806
 /// Key-major merlin as a backend, which the driver's output stage and the
 /// encoder see as they see any other.
 ///
@@ -693,55 +933,89 @@
 /// (`Backend::prerendered_blocks`): it ends where the stream and the master
 /// say, and reports the pass's event counts (`Backend::event_counts`).
 
-[120] src/merlin/keymajor.rs:3074
+[164] src/merlin/keymajor.rs:3834
     /// `new`, its render writing `progress` as it goes and stopping, with
     /// `Cancelled`, when it is set. The CPU reference does neither.
 
-[121] src/merlin/keymajor.rs:3112
+[165] src/merlin/keymajor.rs:3872
     /// The whole render, interleaved stereo, once it is done; empty while the
     /// device is still rendering keys.
 
-[122] src/merlin/keymajor.rs:3121
+[166] src/merlin/keymajor.rs:3881
     /// Wait for the last key, and take the master, cut to the render's end as
     /// the whole-song render was.
 
-[123] src/merlin/keymajor.rs:3139
+[167] src/merlin/keymajor.rs:3899
     /// The most of a group's records the render held in memory at once, for
     /// the parsed render, once it is done.
 
-[124] src/merlin/keymajor.rs:3211
+[168] src/merlin/keymajor.rs:3905
+    /// Records the parsed render took out of their key's run for want of
+    /// room for their buses, and rendered in runs of their own, once it is
+    /// done (`Config::merlin_km_split_bytes`).
+
+[169] src/merlin/keymajor.rs:3978
     /// The driver's old end, without its reading the file again: on while
     /// the stream lasted, then until the master is handed out. Open-ended
     /// until the last key is done, which the first block waits for.
 
-[125] src/merlin/keymajor.rs:3244
+[170] src/merlin/keymajor.rs:4011
     /// Room is taken up to the limit, and one more waits until the device has
     /// put something: but a first window is never turned away for its size.
 
-[126] src/merlin/keymajor.rs:3262
+[171] src/merlin/keymajor.rs:4029
     /// The device's thread going, whatever it was doing, lets the packing
     /// thread go: it is not left waiting for room that will not come.
 
-[127] src/merlin/keymajor.rs:3277
+[172] src/merlin/keymajor.rs:4044
     /// The device thread's guard closes the queue when the thread ends in any
     /// way: here, by failing.
 
-[128] src/merlin/keymajor.rs:3304
+[173] src/merlin/keymajor.rs:4071
     /// A slice reading `waves`, each `(id, need)`, with an entry, an impulse
     /// and a head for each.
 
-[129] src/merlin/keymajor.rs:3323
+[174] src/merlin/keymajor.rs:4090
     /// The pool's budget cuts a key's windows into runs, and cuts a window that
     /// alone needs more by waveform: every wave and what reads it arrive once,
     /// together, in parts of at most the budget unless one wave is alone over
     /// it; the window ends on its last part; the notes are counted once.
 
-[130] src/merlin/keymajor.rs:3329
+[175] src/merlin/keymajor.rs:4096
         // Window 0 fits; window 1 needs 730 of a budget of 300, and one of its
         // waves is alone over it; window 2 fits but takes a run of its own after
         // the cut one; window 3 does not fit beside it, and window 4 reads what
         // window 3 did, so it joins it for nothing.
 
-[131] src/merlin/keymajor.rs:3378
+[176] src/merlin/keymajor.rs:4145
     /// A wave's slices never part: a slice's waves go where their class goes,
     /// so a wave's need is the most of what any slice asks.
+
+[177] src/merlin/keymajor.rs:4159
+/// What a parsed render on the device tells its collector. Here and not in
+/// `tests/merlin_keymajor.rs`, as the collector is the crate's own.
+
+[178] src/merlin/keymajor.rs:4196
+    /// Four keys. On key 60 nine channels, each with a CC7 curve of its own: a
+    /// gain group, and so a bus, a channel. On key 64 a held note bends.
+
+[179] src/merlin/keymajor.rs:4228
+    /// The whole render, with a collector as the session would attach one, or
+    /// without.
+
+[180] src/merlin/keymajor.rs:4256
+    /// Everything once, from a device opened without timestamps, and not a bit
+    /// of the render changed by being watched, profiled or not.
+
+[181] src/merlin/keymajor.rs:4304
+    /// A key's bent notes and the runs it is split into come back to it: more
+    /// reports of the key, whole and streamed, and the progress still counts
+    /// each key once.
+
+[182] src/merlin/keymajor.rs:4335
+    /// A render that fails or is stopped before its master is read back says
+    /// what it had done, and never that it was rendered.
+
+[183] src/merlin/keymajor.rs:4357
+    /// The device's kinds of work in the order it keeps them, and seconds
+    /// rounded, not cut, to microseconds.

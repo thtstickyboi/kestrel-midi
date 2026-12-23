@@ -39,12 +39,50 @@
 //!   preset, variant or tuning by the key, a cut by the release, since a cut
 //!   note is released on the cut's tick -- except a cut between two note-ons
 //!   that are both released on that tick anyway, and those are notes that end
-//!   on the frame they start, which render silent. No case was found where
-//!   the epoch changes what is heard; it costs one increment an event, and it
-//!   keeps the next event someone teaches the driver from becoming a merge
-//!   nobody checked.
+//!   on the frame they start, which render silent unless
+//!   `Config::instant_notes` is on. No case was found where the epoch changes
+//!   what is heard; it costs one increment an event, and it keeps the next
+//!   event someone teaches the driver from becoming a merge nobody checked.
 //! * **their release.** That is the one input the note-on cannot know, and it
 //!   is what [`Lookahead`] is for.
+//!
+//! # Different lengths
+//!
+//! With `Config::coalesce_lengths` the release may differ too, or be unknown.
+//! Where a region sits at full level from its attack to its release
+//! (`Bank::level_until_release`), every copy held is at one level and every
+//! copy let go falls at one rate, so a voice needs only how many are still
+//! held (`voice::release_copies`). It reads that off its slot's note-off count,
+//! which takes consecutive ordinals: a copy joins such a voice only if no other
+//! note-on on the slot came between, and up to `voice::copies_max` of them do.
+//! Close and not exact, where equal releases are the same voice N times over.
+//!
+//! # Different velocities
+//!
+//! With `Config::coalesce_velocities`. Where a region's filter does not follow the
+//! velocity, two velocities that pick the same regions differ in their gain alone,
+//! so they are one voice at the sum of the two. Every layer of a note-on is
+//! weighted by one factor, so the layers' gains must be in one proportion, which
+//! they are unless a crossfade or an `amp_veltrack` of their own says otherwise.
+//! Only for note-ons that end together: a voice that is let go in shares counts
+//! its copies as equal.
+//!
+//! # Across channels
+//!
+//! With `Config::coalesce_channels`. Two channels' note-ons are one voice if the
+//! two act alike on their voices until the last of the sound is gone, which is a
+//! release tail after the note-off. So the reader follows the controllers
+//! (`agree::Agreement`) and holds a note-on whose key another channel struck on
+//! its tick until the first event past that tail, then files it under a *class*: a
+//! channel it has agreed with since it was struck. Two note-ons of one class agreed
+//! with each other. The key's first channel files its own under itself and waits
+//! for nothing.
+//!
+//! The rest is the driver's to compare: what each was struck with, the bend and
+//! gains it opens at, the release, and that every layer's tail is no longer than
+//! the reader waited (`Lookahead::set_tail`). What one leaves out: a file with
+//! channels tuned as a 31-EDO template, and analytic phase, whose angle is the
+//! channel's.
 //!
 //! # Why a second reader, and not a pre-pass or a voice that splits
 //!
@@ -60,8 +98,9 @@
 //!
 //! So this reads the file a second time, ahead of the driver, and pairs each
 //! note-on with the event that releases it using **the render's own pairing**:
-//! a real `GateTable`, fed the same events in the same order through the same
-//! 31-EDO and `--min-velocity` routing, so the j-th note-off at a slot ends the
+//! `GateTable`'s rules (`Pairing`, checked against a real one), fed the same
+//! events in the same order through the same 31-EDO and `--min-velocity`
+//! routing, so the j-th note-off at a slot ends the
 //! j-th note-on there with the pedals, CC120, CC121 and CC123 exactly as the
 //! render has them. What it hands the driver, one per note-on in stream order,
 //! is a *release token*: the tick of the event that publishes the note's
@@ -75,11 +114,16 @@
 //! A note-on is decided as soon as it is released, or at the end of its own
 //! tick if nothing else was struck on its slot on that tick, which is most of
 //! them. The reader holds the decisions between the driver and its own read
-//! position. A note that is held longer than `Config::coalesce_window` further
-//! note-ons is decided unmerged -- *forced* -- and that is the bound: the
-//! reader never holds more than the window, whatever the file. It is a function
-//! of the stream alone, never of how far the reader happened to have read, so
-//! a render decides the same notes on any run and after any resume.
+//! position. When what it holds from the oldest undecided note-on on reaches
+//! `Config::coalesce_budget` bytes -- 8 for each note-on read, 12 more for each
+//! run of them waiting for its release, 16 for each waiting out its tail -- that
+//! note-on is decided unmerged, *forced*, or, if it only waited out its tail, filed
+//! under its own channel,
+//! and that is the bound: the reader never holds more than the budget, whatever
+//! the file. It is a function of the stream alone, never of how far the reader
+//! happened to have read, so a render decides the same notes on any run and
+//! after any resume. (A count of note-ons until 2026-12-22: the user decided it
+//! should be a size.)
 //!
 //! # Where it runs
 //!
@@ -103,39 +147,135 @@
 //! later note-on as it would have. A reader running ahead when that happens is
 //! stopped first, and what it had decided is dropped: it is decided again.
 
-[2] src/coalesce.rs:119
+[2] src/coalesce.rs:160
+/// `GroupKey::release` of a note-on whose release the look-ahead gave up on: it
+/// is equal to no other's.
+
+[3] src/coalesce.rs:164
+/// What became of a note-on: the tick that released it, below `SKIPPED`, or one
+/// of the four values from there up. See [`released_on`].
+
+[4] src/coalesce.rs:171
 /// Note-ons read between sweeps of every slot's open queue for spent entries.
 /// A sweep is one pass over 32,768 slots, so this keeps it under a thousandth
 /// of the reading.
 
-[3] src/coalesce.rs:123
-/// Decided unmerged: nothing else was struck on its slot on its tick, it was
-/// skipped by `--min-velocity`, or it outlived the window.
+[5] src/coalesce.rs:175
+/// Unmerged: nothing else was struck on its slot on its tick, or it outlived the
+/// budget. Provisional while its tick is being read: a second note-on on the slot
+/// makes it `OPEN` again.
 
-[4] src/coalesce.rs:132
-    /// Its slot and velocity, `slot << 8 | vel`, which the driver's note-on
-    /// must match, and `FORCED` if the window decided it. A mismatch is the two
-    /// readers out of step, and is an error.
+[6] src/coalesce.rs:179
+/// Skipped by `--min-velocity`, so unmerged whatever comes: decided at once.
+/// Handed over as `SOLO`.
 
-[5] src/coalesce.rs:138
-/// In `Entry::check`: decided unmerged because it outlived the window. Above
+[7] src/coalesce.rs:183
+/// The token of a note-on released on `tick`. One released past the ticks a
+/// token can hold -- 4.29 billion, seven weeks at 960 a beat and 60 beats a
+/// minute -- is not merged, since two such ticks could not be told apart.
+
+[8] src/coalesce.rs:195
+/// One note-on's decision, from the driver's next one on.
+///
+/// 8 bytes: the look-ahead's budget is counted in these, so a smaller entry is
+/// more of the file looked ahead at for the same memory.
+
+[9] src/coalesce.rs:203
+    /// Its slot and velocity (`check`), which the driver's note-on must match,
+    /// its class over them, and `FORCED` if the budget decided it. A mismatch is
+    /// the two readers out of step, and is an error.
+    ///
+    /// **The class**, one channel in 8 bits: until the note-on is decided, the
+    /// first channel to strike its key on its tick; from then on, the channel it is
+    /// filed under. Its own channel where nothing else struck the key.
+
+[10] src/coalesce.rs:245
+/// In `Entry::check`: decided unmerged because it outlived the budget. Above
 /// every slot and velocity.
 
-[6] src/coalesce.rs:142
-/// The second reader: the stream, the pairing, and the note-ons read and not
-/// yet decided. See the module notes. It runs where [`Lookahead`] puts it.
+[11] src/coalesce.rs:249
+/// In `Entry::check`: the first of a run of waiting note-ons, which carries the
+/// run's bytes in the budget. On one that has been released, that it waits out its
+/// tail (`Entry::waits`). Above every slot, velocity and class.
 
-[7] src/coalesce.rs:150
-    /// The next event to read, ahead of the stream: the one the driver had
-    /// already pulled when it was saved.
+[12] src/coalesce.rs:254
+/// A run of note-ons waiting for their release: struck on one slot on one tick
+/// with no note-on between them anywhere, so both their ordinals on the slot and
+/// their numbers count up by one. Layered files write long ones -- one test file
+/// strikes 45.9 million identical notes on a tick -- and a run is one record.
+///
+/// `number` is the low 32 bits. Every number in the queues lies within `2^31` of
+/// `head` (a queue holds nothing older than the last sweep, at most `SWEEP_EVERY`
+/// note-ons back, and nothing past what the budget lets the reader hold, which
+/// `Config::validate` keeps to `2^30` entries), so the low bits and a signed
+/// difference from `head` identify it.
 
-[8] src/coalesce.rs:153
-    /// One entry per note-on read and not yet decided and handed on. The first
-    /// is note-on `head`, counting from where the reader started.
+[13] src/coalesce.rs:271
+/// What the budget counts, in bytes: an entry for each note-on read and not yet
+/// handed on, and a record for each run of them whose first is not yet released.
+/// (A run that has lost its first and not the rest is not counted: there is at
+/// most one a slot.)
 
-[9] src/coalesce.rs:162
-    /// Per slot, its note-ons not yet released or decided, as (ordinal,
-    /// number), in ordinal order.
+[14] src/coalesce.rs:277
+/// And for each note-on waiting out its tail. [`Tails`] takes less than this for
+/// one; the figure decides which note-ons are forced, so it stays what it was.
+
+[15] src/coalesce.rs:281
+/// The note-ons released and waiting out their tails, in the order they were
+/// released, which is the order the tails end in.
+///
+/// One the budget forces out is spent, and stays here until its tail ends or
+/// [`Tails::prune`] drops it. Before 2026-12-22 nothing dropped them, and nothing
+/// counted them: 4 GiB on the densest test file, under a budget of 512 MiB.
+
+[16] src/coalesce.rs:291
+    /// The last frame of a tail, and how many of `numbers` in a row end on it: at
+    /// most one for each frame of the longest tail.
+
+[17] src/coalesce.rs:309
+    /// Full: drop the spent ones, and grow only if that frees less than a quarter.
+    /// So it never has room for more than 8/3 of those still held, under 11 bytes
+    /// each, and a prune is paid for by the notes it makes room for.
+
+[18] src/coalesce.rs:363
+    /// Ticks on which a note-on that may join another channel's was struck: the
+    /// tick, and the number of its first note-on. Dropped once handed on.
+
+[19] src/coalesce.rs:368
+/// How far note-on `number` is past `head`, from its low 32 bits: negative for
+/// one already handed on. See [`Waiting`].
+
+[20] src/coalesce.rs:378
+/// The note-ons read and not yet handed on, in one flat ring whose length is a
+/// power of two: note-on `number` is at `number` modulo it, so its low bits, all
+/// that [`Waiting`] keeps, find it with nothing to add and one load. A release
+/// touches an entry far behind the newest one, so that load is most of what it
+/// costs; a queue in chunks took two and ran the host side 5% slower.
+///
+/// It doubles when full. The budget allows `budget / 8` entries, so at a budget
+/// that is a power of two the ring never outgrows it, and at any other it stops
+/// at the next power of two. New memory is zeroed by the system as it is
+/// touched, and `shrink` gives back what a burst took.
+
+[21] src/coalesce.rs:461
+/// All the reader knows of one (channel, key), on one cache line. An event is on
+/// a slot that the last few were not, and black MIDI strikes thousands of them,
+/// so what an event costs is mostly how many lines it touches: a note-on and its
+/// note-off touch this one, where the gate table's arrays and the reader's own
+/// were seven or eight (the development notes, "The look-ahead's bookkeeping").
+
+[22] src/coalesce.rs:469
+    /// `GateTable`'s counters: note-ons, note-offs published, note-offs a pedal
+    /// is holding, and notes the sostenuto pedal caught.
+
+[23] src/coalesce.rs:475
+    /// The slot's first note-on on the tick numbered `gen`, its ordinal, and what
+    /// has come of it. Kept here and not in `waiting`, because a note-on that
+    /// stays alone on its tick has nothing to merge with and never needs to wait.
+
+[24] src/coalesce.rs:481
+    /// The slot's note-ons not yet released that share their tick with another,
+    /// in ordinal order.
     ///
     /// **Pruned of note-ons already handed to the driver** (number below
     /// `head`): their token is spent, so nothing a release could say about
@@ -145,48 +285,113 @@
     /// one-second burst holds hundreds of millions of notes at once, that was
     /// 8.4 GiB and climbing before a watchdog stopped it (2026-10-16).
 
-[10] src/coalesce.rs:175
-    /// Per slot, note-ons struck on it on the tick being read, and the first
-    /// one's number: `tick_gen` says whether the entry is this tick's.
+[25] src/coalesce.rs:498
+/// Which note-off ends which note-on: `GateTable`'s rules, and only them, with
+/// its counters laid out for this reader. It has no frames and builds no tables.
+///
+/// The rules are written twice, then, and must not drift.
+/// `the_pairing_is_the_gate_tables` runs both on random events of every kind and
+/// compares every count after each.
 
-[11] src/coalesce.rs:250
+[26] src/coalesce.rs:510
+/// The second reader: the stream, the pairing, and the note-ons read and not
+/// yet decided. See the module notes. It runs where [`Lookahead`] puts it.
+
+[27] src/coalesce.rs:518
+    /// The next event to read, ahead of the stream: the one the driver had
+    /// already pulled when it was saved.
+
+[28] src/coalesce.rs:525
+    /// Counts ticks, so that `Slot::gen` says whether its first note-on is this
+    /// tick's.
+
+[29] src/coalesce.rs:534
+    /// Under `Config::coalesce_channels`, once `Lookahead::set_tail` has been told
+    /// of a tail.
+
+[30] src/coalesce.rs:539
+/// Where a driver that has loaded a saved state is, for `Lookahead::resync`: its
+/// channels' controllers, its clock, and the channels its tables cover.
+
+[31] src/coalesce.rs:550
+    /// Entries still `OPEN` that begin a run (`RUN`), so the budget counts the
+    /// runs without walking the queues. The spent ones waiting there to be pruned
+    /// are not counted: a reader rebuilt by `resync` has none, and must force the
+    /// same note-ons.
+
+[32] src/coalesce.rs:601
+    /// `n` more note-offs of this slot are published, by an event on `tick`: the
+    /// note-ons they end are released.
+
+[33] src/coalesce.rs:608
+            // Ordinals `before + 1 ..= before + n` are released; the queue
+            // holds none at or below `before`, which went earlier.
+
+[34] src/coalesce.rs:626
+    /// Forget the waiting note-ons already handed on, numbered below `head`.
+    /// They are at the front: a slot's numbers rise with its ordinals.
+
+[35] src/coalesce.rs:643
+    /// The slot's first note-on on this tick has company after all, and waits
+    /// for its release, unless it has been released already, which can only have been
+    /// on this tick.
+
+[36] src/coalesce.rs:813
+        // A triplet's channels are bent by the template and not by the file, and
+        // an analytic angle is drawn for the channel.
+
+[37] src/coalesce.rs:827
+    /// The tick being read is over and `tick` begins, or the stream has ended:
+    /// file the note-ons whose tails are over.
+
+[38] src/coalesce.rs:896
     /// The next note-on's decision, in stream order; `None` once the stream
     /// has no more note-ons. Nothing but the stream decides what this returns
     /// -- not who asks, nor how far ahead of the asking it runs -- which is
     /// what lets it run on a thread of its own.
 
-[12] src/coalesce.rs:264
+[39] src/coalesce.rs:911
                 // Checked after the decision and before reading further, so
-                // a note-on is forced exactly when the reader reaches the
-                // window past it, however far it had read before.
+                // a note-on is forced exactly when what the reader holds from
+                // it on reaches the budget, however far it had read before:
+                // how many entries that is, and which of them are open, are
+                // both functions of the stream alone.
 
-[13] src/coalesce.rs:305
+[40] src/coalesce.rs:974
         // The driver's `handle_event`: a note by its key and channel, the
         // channel messages that move the gates on all three of a triplet.
 
-[14] src/coalesce.rs:349
-                // Spent entries are at the front: a slot's numbers rise with its
-                // ordinals.
+[41] src/coalesce.rs:1056
+            // Not alone after all: the first on the slot waits as well, and the first
+            // on the key.
 
-[15] src/coalesce.rs:401
-                // Ordinals `before + 1 ..= before + n` are released; the queue
-                // holds none at or below `before`, which went earlier.
+[42] src/coalesce.rs:1066
+            // Joined to the run before it if nothing came between. Never to one
+            // of another tick: a slot's first note-on on a tick is not waiting
+            // until this makes it, and then it begins a run, so a reader started
+            // at a tick's beginning has the runs one already going has.
 
-[16] src/coalesce.rs:417
-    /// The tick being read is over: a note-on that was alone on its slot on it
-    /// has nothing to merge with, so it is decided and forgotten.
+[43] src/coalesce.rs:1119
+    /// The most the reader held as it handed a decision on, in the bytes the
+    /// budget counts.
 
-[17] src/coalesce.rs:441
+[44] src/coalesce.rs:1124
+/// The look-ahead alone, inline, over the whole of `stream`: how fast it
+/// decides, apart from the drain that waits on it, and the most it held. For
+/// `drain_bench lookahead`; a render never calls it. `stream` is opened and given
+/// its workers as the driver does for its look-ahead.
+
+[45] src/coalesce.rs:1141
 /// Decisions handed from the reader's thread to the drain's at once. A channel
 /// operation a note-on would cost about what the thread saves; one a batch is
 /// a few nanoseconds a note-on.
 
-[18] src/coalesce.rs:445
+[46] src/coalesce.rs:1145
 /// Batches the reader may have ready before it waits for the drain. With the
-/// one being filled and the one being read, at most six of 64 KiB, beside the
-/// window, however far behind the drain is.
+/// one being filled and the one being read, at most six of 32 KiB, beside the
+/// budget, however far behind the drain is.
 
-[19] src/coalesce.rs:465
+[47] src/coalesce.rs:1165
 /// The look-ahead, as the driver asks it: one decision per note-on, in order.
 ///
 /// **The reader runs on a thread of its own** unless `Config::drain_threads`
@@ -197,52 +402,78 @@
 /// checked against each other in the tests below. The thread starts with the
 /// first note-on asked for, and stops when the driver goes or `resync`s.
 
-[20] src/coalesce.rs:475
+[48] src/coalesce.rs:1175
     /// The reader while it is not running on its thread: before the first
     /// note-on is asked for, after a `resync`, and always when it runs inline.
 
-[21] src/coalesce.rs:487
-    /// Note-ons decided unmerged because they outlived the window, counted as
+[49] src/coalesce.rs:1190
+    /// Note-ons decided unmerged because they outlived the budget, counted as
     /// the driver takes them.
 
-[22] src/coalesce.rs:495
+[50] src/coalesce.rs:1198
     /// A reader at the start of `stream`, which must be a second opening of the
     /// driver's own: the same file, tracks and key width.
 
-[23] src/coalesce.rs:511
+[51] src/coalesce.rs:1216
+    /// Merge across channels, under `Config::coalesce_channels`, what sounds for
+    /// at most `tail` frames after its release. Before the first note-on.
+
+[52] src/coalesce.rs:1234
     /// Put the reader where a driver that has just loaded a saved state is:
     /// its stream at `stream_state` with `pending` read and not yet handled,
     /// the pairing at `gates_state`, and `quiet` its `--min-velocity` pairing.
     /// A reader running ahead is stopped and what it decided is dropped; the
     /// next note-on asked for starts it again from there.
 
-[24] src/coalesce.rs:537
+[53] src/coalesce.rs:1261
     /// The release token of the driver's next note-on, which is on `ch` and
     /// `key` after the 31-EDO mapping, at `vel`: `None` if it is not to be
-    /// merged. Call once for every note-on, skipped ones included, in order.
+    /// merged, and `UNKNOWN` if the budget ran out before it was released. Call
+    /// once for every note-on, skipped ones included, in order.
 
-[25] src/coalesce.rs:564
+[54] src/coalesce.rs:1293
     /// The next batch from the thread, which is started if it is not running,
     /// and its first decision; `None` once the reader has no more.
 
-[26] src/coalesce.rs:593
+[55] src/coalesce.rs:1322
                 // Gone without its last batch: it panicked, and that is what
                 // the render should report, not a reader out of step.
 
-[27] src/coalesce.rs:635
+[56] src/coalesce.rs:1364
     /// Stop the thread, if it runs, and take the reader back. A panic on it is
     /// raised here when `raise`, and dropped otherwise (from `drop`, where a
     /// second panic would abort).
 
-[28] src/coalesce.rs:663
+[57] src/coalesce.rs:1392
 /// What two note-ons must share, beside their previewed layers, to be one
 /// voice. See the module notes.
 
-[29] src/coalesce.rs:688
+[58] src/coalesce.rs:1417
     /// Its candidates in the driver's `cands`, and their gains in
     /// `Coalescer::gains`, both in the order they were pushed.
 
-[30] src/coalesce.rs:709
+[59] src/coalesce.rs:1428
+    /// The class it is filed under, the next older leader of that class and key, and
+    /// its channel's bend and gains when it was struck.
+
+[60] src/coalesce.rs:1433
+    /// The first one's ordinal on the slot, whether the rest run on from it with
+    /// none between, and whether they end apart. See the module notes,
+    /// "Different lengths".
+
+[61] src/coalesce.rs:1462
+    /// `Coalescer::look`'s class for it, where note-ons are filed, and its channel's
+    /// bend and gains.
+
+[62] src/coalesce.rs:1478
+/// How many times the gain of layers `a` layers `b` are, if they are the same but for
+/// that; exactly one if they are the same.
+
+[63] src/coalesce.rs:1511
+    /// How many times the leader's gain they come to: `weight`, unless they were
+    /// struck at different velocities.
+
+[64] src/coalesce.rs:1523
 /// The driver's coalescing state: the reader, the channels' epochs, and the
 /// groups open on the tick being drained.
 ///
@@ -250,45 +481,110 @@
 /// candidates are thinned, and at the end of every drain, so none is open at a
 /// block boundary, which is the only place a render is saved.
 
-[31] src/coalesce.rs:739
+[65] src/coalesce.rs:1536
+    /// The same by class and key, as `GateTable::slot` numbers them, chained through
+    /// `Leader::next_class`. Only where note-ons are filed.
+
+[66] src/coalesce.rs:1560
     /// An event, on one channel after the 31-EDO mapping, as the driver
     /// handles it: anything but a note starts a new epoch on its channel, or on
     /// every channel if it is not a channel's.
 
-[32] src/coalesce.rs:767
+[67] src/coalesce.rs:1588
     /// Whether the groups open are on `tick`. When they are not, the driver
     /// closes them before the note-on on `tick` goes any further.
 
-[33] src/coalesce.rs:785
+[68] src/coalesce.rs:1606
     /// Take a note-on into the open group it is the same voice as, if there is
     /// one: its key equal, and its previewed layers the same regions at the
-    /// same gains and delays.
+    /// same gains and delays. One released with the group joins it; one released
+    /// at another time does if its ordinal is the group's next and `level` says
+    /// its regions allow it.
+    ///
+    /// Failing that, one released with the group joins it at another velocity, or
+    /// from another channel of its class, where that is only a gain: the module
+    /// notes, "Different velocities" and "Across channels".
 
-[34] src/coalesce.rs:893
+[69] src/coalesce.rs:1652
+            // The epoch is a channel's own, so not compared. What an event between
+            // the two could have changed is in the opening and the release.
+
+[70] src/coalesce.rs:1769
     /// Every note-on's token, in order, as a driver would ask for them, and how
-    /// many the window forced: from the reader on its thread, checked against
+    /// many the budget forced: from the reader on its thread, checked against
     /// the same reader on the asking thread.
 
-[35] src/coalesce.rs:928
+[71] src/coalesce.rs:1808
     /// A note alone on its slot on its tick is decided at the end of the tick,
     /// and two on one slot carry the ticks their note-offs land on, paired
     /// first in, first out.
 
-[36] src/coalesce.rs:945
+[72] src/coalesce.rs:1825
     /// The pedal holds the note-offs of both, and they are published at the
     /// lift together; a note-off under the pedal for one and not the other is
     /// two tokens.
 
-[37] src/coalesce.rs:989
+[73] src/coalesce.rs:1869
+    /// The ring against `VecDeque` as the model, from a number near the end of
+    /// the 32 bits so it wraps, through runs of pushes and pops long enough to
+    /// grow and shrink it, with writes in the middle.
+
+[74] src/coalesce.rs:1909
+    /// What the budget counts, event by event, on a file worked by hand: 8
+    /// bytes for every note-on read, 12 more for a run of them until its first is
+    /// released, and nothing for a spent queue entry. Pins the accounting: a release
+    /// that forgot its bytes would still render and null, and only change
+    /// which notes are forced.
+
+[75] src/coalesce.rs:1935
+        // One note-on alone: its entry. A second beside it: they wait, one run.
+        // Two more, each alone on its tick, never wait. Then the run's first is
+        // let go, and the second.
+
+[76] src/coalesce.rs:1942
+    /// Forced or released, a run gives its bytes back once: after every decision
+    /// under a budget that forces, what is counted is what the entries say, and
+    /// the reader is never more than one note-on past the budget.
+
+[77] src/coalesce.rs:1966
+    /// A release past the ticks a token holds is unmerged, not mistaken for an
+    /// earlier one or for one of the special values.
+
+[78] src/coalesce.rs:1977
     /// A note-on the reader did not read is an error, not a guess, wherever the
     /// reader runs.
 
-[38] src/coalesce.rs:1007
-    /// Black MIDI's layering, many batches long, with the window short enough
+[79] src/coalesce.rs:1995
+    /// Black MIDI's layering, many batches long, with the budget small enough
     /// that it forces notes in every batch: the reader on its thread hands over
-    /// exactly the decisions it makes on the drain's, at every window.
+    /// exactly the decisions it makes on the drain's, at every budget.
 
-[39] src/coalesce.rs:1028
+[80] src/coalesce.rs:2017
+    /// The reader has the gate table's rules in a layout of its own, so they are
+    /// held to a real gate table: random files of a few keys, with overlaps,
+    /// stacks, stray note-offs, both pedals and every reset, where after each
+    /// event every count and pedal is the table's, and at the end every decision
+    /// is the one the table's counts give, worked out the slow way: a note-on is
+    /// released on the tick its slot's note-offs reach its ordinal.
+
+[81] src/coalesce.rs:2089
+                    // What a pedal holds and what sostenuto caught are notes
+                    // still sounding, and no note is both.
+
+[82] src/coalesce.rs:2110
+    /// A reader stopped with tails still to end, and put back at the start, forgets
+    /// them: the same releases and classes again, on a budget they count against.
+
+[83] src/coalesce.rs:2160
+    /// A burst far past the budget, all of it inside one tail: what waits there is
+    /// held to the budget's share for it, those the budget forced out included, and
+    /// is given back afterwards.
+
+[84] src/coalesce.rs:2196
     /// A driver that goes, or resumes somewhere else, while its reader is
     /// running ahead stops the thread rather than leaving it reading -- or
     /// waiting forever for a drain that is gone.
+
+[85] src/coalesce.rs:2236
+        // And with a budget that forces: what the reader held when it was
+        // stopped must not count against what it holds after the resync.

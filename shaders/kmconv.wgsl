@@ -94,11 +94,60 @@ struct Eu {
     mixes: u32,
     moves: u32,
     clears: u32,
-    _p0: u32,
-    _p1: u32,
+    /// The gate tile, in frames, and its reciprocal as the host rounds it, \[5\]
+    tile: u32,
+    tile_inv: f32,
 }
 
-/// One impulse: its index in the pairs buffer (`pair * n + frame`) and its \[5\]
+// [6]
+
+/// Per bus: 0 for a filter that stands still, else its filter group plus one.
+@group(0) @binding(10) var<storage, read> q_move: array<u32>;
+/// Per bus: resting cutoff in cents, resonance in cB, the modulation \[7\]
+@group(0) @binding(11) var<storage, read> q_rest: array<vec4<f32>>;
+/// Every filter group's rows, `(cutoff cents, resonance cB)` added, one a tile.
+@group(0) @binding(12) var<storage, read> f_rows: array<vec2<f32>>;
+/// `[groups][3]`: a group's first row in `f_rows`, how many it has, and the \[8\]
+@group(0) @binding(13) var<storage, read> f_offs: array<u32>;
+
+/// A moving filter at one knot: its coefficients `(b0, b1, a1, a2)` and \[9\]
+struct Knot {
+    c: vec4<f32>,
+    on: f32,
+}
+
+/// `(sin w, cos w, 1 - cos w)` for `w` in `[0, 0.98 pi]`, from their series. \[10\]
+fn sin_cos(w: f32) -> vec3<f32> {
+    let w2 = w * w;
+    let one_minus_cos = w2 * 0.5 * (1.0 - w2 / 12.0 * (1.0 - w2 / 30.0 * (1.0 - w2 / 56.0 * (1.0 - w2 / 90.0 * (1.0 - w2 / 132.0 * (1.0 - w2 / 182.0 * (1.0 - w2 / 240.0 * (1.0 - w2 / 306.0))))))));
+    let s = w * (1.0 - w2 / 6.0 * (1.0 - w2 / 20.0 * (1.0 - w2 / 42.0 * (1.0 - w2 / 72.0 * (1.0 - w2 / 110.0 * (1.0 - w2 / 156.0 * (1.0 - w2 / 210.0 * (1.0 - w2 / 272.0))))))));
+    return vec3<f32>(s, 1.0 - one_minus_cos, one_minus_cos);
+}
+
+/// Bus `f`'s filter at knot `j` (frame `j * tile`, or `tau` in a bent pass, \[11\]
+fn mv_knot(f: u32, j: u32) -> Knot {
+    let g = q_move[f] - 1u;
+    let off = f_offs[g * 3u];
+    let first = f_offs[g * 3u + 2u];
+    let last = first + f_offs[g * 3u + 1u] - 1u;
+    let d = f_rows[off + clamp(max(j, 1u) - 1u, first, last) - first];
+    let r = q_rest[f];
+    let sr = r.w;
+    let fc = r.x + d.x;
+    let lo = fc + r.z;
+    let hz_lo = 8.176 * exp2(lo / 1200.0);
+    let on = select(0.0, 1.0, lo < 13500.0 && hz_lo < sr * 0.49 && hz_lo > 20.0);
+    let q_db = (r.y + d.y) / 10.0 - 3.01;
+    let q = max(pow(10.0, q_db / 20.0), 0.001);
+    let gain = sqrt(0.70710677 / q);
+    let w0 = 6.2831855 * clamp(8.176 * exp2(fc / 1200.0) / sr, 1.0e-5, 0.49);
+    let t = sin_cos(w0);
+    let alpha = t.x / (2.0 * q);
+    let a0 = 1.0 + alpha;
+    return Knot(vec4<f32>(gain * t.z * 0.5 / a0, gain * t.z / a0, -2.0 * t.y / a0, (1.0 - alpha) / a0), on);
+}
+
+/// One impulse: its index in the pairs buffer (`pair * n + frame`) and its \[12\]
 struct Imp {
     at: u32,
     l: f32,
@@ -187,7 +236,7 @@ fn cmul(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
 }
 
-/// Where frequency `-f` is, for the bin stored at `bin`. The transform leaves \[6\]
+/// Where frequency `-f` is, for the bin stored at `bin`. The transform leaves \[13\]
 fn mirror(bin: u32) -> u32 {
     let n2 = m.n / m.n1;
     let k2 = bin / m.n1;
@@ -215,7 +264,7 @@ fn mac(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
             acc = acc + cmul(x, k);
             continue;
         }
-        // [7]
+        // [14]
         let at = mirror(bin);
         let xm = m_x[p * m.n + at];
         let km = m_k[row * m.n + at];
@@ -266,7 +315,7 @@ fn ola(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
 
 @group(0) @binding(0) var<uniform> k: K;
 @group(0) @binding(1) var<storage, read> k_real: array<f32>;
-/// `[entries][7]`: `at, len, valid, plain, rel0, log2(r)` bits, and the frames \[8\]
+/// `[entries][7]`: `at, len, valid, plain, rel0, log2(r)` bits, and the frames \[15\]
 @group(0) @binding(2) var<storage, read> k_desc: array<u32>;
 @group(0) @binding(3) var<storage, read_write> k_out: array<vec2<f32>>;
 
@@ -322,7 +371,7 @@ var<workgroup> h_range: vec2<u32>;
 @group(0) @binding(5) var<storage, read_write> h_bus: array<vec2<f32>>;
 
 fn f_at(h: Hd, j: u32) -> f32 {
-    // [9]
+    // [16]
     let h1 = max(h.hold, 1u);
     var m = 0u;
     if (j >= h1) {
@@ -334,7 +383,7 @@ fn f_at(h: Hd, j: u32) -> f32 {
     if (h.r == 1.0) {
         return h.f0 + h.fade * f32(m);
     }
-    // [10]
+    // [17]
     var rm = 0.0;
     if (h.r > 0.0) {
         rm = exp2(f32(m) * bitcast<f32>(h.split));
@@ -354,14 +403,14 @@ fn heads(
     }
     let page = h_items[item * 4u];
     let bus = h_items[item * 4u + 1u];
-    // [11]
+    // [18]
     if (lid == 0u) {
         h_range = vec2<u32>(h_items[item * 4u + 2u], h_items[item * 4u + 3u]);
     }
     let range = workgroupUniformLoad(&h_range);
     let lo = range.x;
     let hi = range.y;
-    // [12]
+    // [19]
     var acc: array<vec2<f32>, 4>;
     for (var base = lo; base < hi; base = base + HEAD_BATCH) {
         let cnt = min(HEAD_BATCH, hi - base);
@@ -380,7 +429,7 @@ fn heads(
                     continue;
                 }
                 let src = h.src0 + j;
-                // [13]
+                // [20]
                 let cap = h.cap & 0x7FFFFFFFu;
                 if (src >= cap) {
                     continue;
@@ -424,7 +473,7 @@ struct Du {
     _p1: u32,
 }
 
-/// One impulse: its frame from the window's start, its kernel's row of \[14\]
+/// One impulse: its frame from the window's start, its kernel's row of \[21\]
 struct Dimp {
     at: u32,
     entry: u32,
@@ -505,7 +554,7 @@ struct Du {
     _p1: u32,
 }
 
-/// One impulse: its frame from the window's start, its kernel's row of \[15\]
+/// One impulse: its frame from the window's start, its kernel's row of \[22\]
 struct Dstop {
     at: u32,
     entry: u32,
@@ -612,7 +661,7 @@ const CHUNK: u32 = 1024u;
 @group(0) @binding(4) var<storage, read_write> q_bus: array<vec2<f32>>;
 /// The buses the key has touched, ascending; only they can hold anything.
 @group(0) @binding(5) var<storage, read> q_list: array<u32>;
-/// `[listed bus][chunk]` states: where each chunk ended from zero, then, once \[16\]
+/// `[listed bus][chunk]` states: where each chunk ended from zero, then, once \[23\]
 @group(0) @binding(6) var<storage, read_write> q_chunk: array<vec4<f32>>;
 /// The cells to filter: `(listed bus, chunk)`.
 @group(0) @binding(8) var<storage, read> q_cells: array<vec2<u32>>;
@@ -632,6 +681,33 @@ fn bq_chunk(@builtin(global_invocation_id) gid: vec3<u32>) {
     var z1 = vec2<f32>(0.0, 0.0);
     var z2 = vec2<f32>(0.0, 0.0);
     let base = f * bq.stride + cell.y * CHUNK;
+    if (q_move[f] != 0u) {
+        // [24]
+        let f0 = bq.at + cell.y * CHUNK;
+        var j = f0 / bq.tile;
+        var i = f0 - j * bq.tile;
+        var k0 = mv_knot(f, j);
+        var k1 = mv_knot(f, j + 1u);
+        for (var t = 0u; t < CHUNK; t = t + 1u) {
+            if (i == bq.tile) {
+                j = j + 1u;
+                i = 0u;
+                k0 = k1;
+                k1 = mv_knot(f, j + 1u);
+            }
+            let u = f32(i) * bq.tile_inv;
+            let cc = k0.c + (k1.c - k0.c) * u;
+            let mix = k0.on + (k1.on - k0.on) * u;
+            let x = q_bus[base + t];
+            let y = cc.x * x + z1;
+            z1 = cc.y * x - cc.z * y + z2;
+            z2 = cc.x * x - cc.w * y;
+            q_bus[base + t] = x + (y - x) * mix;
+            i = i + 1u;
+        }
+        q_chunk[cell.x * chunks + cell.y] = vec4<f32>(z1.x, z2.x, z1.y, z2.y);
+        return;
+    }
     for (var t = 0u; t < CHUNK; t = t + 1u) {
         let x = q_bus[base + t];
         let y = c.x * x + z1;
@@ -640,6 +716,52 @@ fn bq_chunk(@builtin(global_invocation_id) gid: vec3<u32>) {
         q_bus[base + t] = y;
     }
     q_chunk[cell.x * chunks + cell.y] = vec4<f32>(z1.x, z2.x, z1.y, z2.y);
+}
+
+//#section bq_trans
+// ---------------------------------------------------------------------------
+// A moving filter's chunk as a state transition: `A_1023 ... A_1 A_0` with
+// `A = [[-a1, 1], [-a2, 0]]` at each frame's coefficients, for every cell a
+// state reaches (`bq_scan` steps by it where a still filter steps by
+// `A^CHUNK`). A still filter's cell is left alone.
+// ---------------------------------------------------------------------------
+
+const CHUNK: u32 = 1024u;
+
+@group(0) @binding(0) var<uniform> bq: Eu;
+@group(0) @binding(5) var<storage, read> q_list: array<u32>;
+@group(0) @binding(8) var<storage, read> q_cells: array<vec2<u32>>;
+/// `[listed bus][chunk]`: `(m00, m01, m10, m11)`.
+@group(0) @binding(14) var<storage, read_write> q_trans: array<vec4<f32>>;
+
+@compute @workgroup_size(64, 1, 1)
+fn bq_trans(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x >= bq.ringing) {
+        return;
+    }
+    let cell = q_cells[gid.x];
+    let f = q_list[cell.x];
+    if (q_move[f] == 0u) {
+        return;
+    }
+    let f0 = bq.at + cell.y * CHUNK;
+    var j = f0 / bq.tile;
+    var i = f0 - j * bq.tile;
+    var k0 = mv_knot(f, j);
+    var k1 = mv_knot(f, j + 1u);
+    var m = vec4<f32>(1.0, 0.0, 0.0, 1.0);
+    for (var t = 0u; t < CHUNK; t = t + 1u) {
+        if (i == bq.tile) {
+            j = j + 1u;
+            i = 0u;
+            k0 = k1;
+            k1 = mv_knot(f, j + 1u);
+        }
+        let cc = k0.c + (k1.c - k0.c) * (f32(i) * bq.tile_inv);
+        m = vec4<f32>(-cc.z * m.x + m.z, -cc.z * m.y + m.w, -cc.w * m.x, -cc.w * m.y);
+        i = i + 1u;
+    }
+    q_trans[cell.x * (bq.frames / CHUNK) + cell.y] = m;
 }
 
 //#section bq_scan
@@ -652,12 +774,14 @@ const CHUNK: u32 = 1024u;
 @group(0) @binding(4) var<storage, read_write> q_bus: array<vec2<f32>>;
 @group(0) @binding(5) var<storage, read> q_list: array<u32>;
 @group(0) @binding(6) var<storage, read_write> q_chunk: array<vec4<f32>>;
-/// Per filter, `CHUNK + 2` pairs: the first row of `A^k` for each `k` below \[17\]
+/// Per filter, `CHUNK + 2` pairs: the first row of `A^k` for each `k` below \[25\]
 @group(0) @binding(7) var<storage, read> q_pow: array<vec2<f32>>;
 /// The cells a state reaches, a bus's chunks ascending.
 @group(0) @binding(8) var<storage, read> q_cells: array<vec2<u32>>;
 /// Per listed bus, its `[lo, hi)` in `q_cells`.
 @group(0) @binding(9) var<storage, read> q_ranges: array<vec2<u32>>;
+/// A moving filter's transition per cell (`bq_trans`).
+@group(0) @binding(14) var<storage, read_write> q_trans: array<vec4<f32>>;
 
 @compute @workgroup_size(64, 1, 1)
 fn bq_scan(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -669,8 +793,9 @@ fn bq_scan(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let chunks = bq.frames / CHUNK;
-    let p0 = q_pow[f * (CHUNK + 2u) + CHUNK];
-    let p1 = q_pow[f * (CHUNK + 2u) + CHUNK + 1u];
+    var p0 = q_pow[f * (CHUNK + 2u) + CHUNK];
+    var p1 = q_pow[f * (CHUNK + 2u) + CHUNK + 1u];
+    let moving = q_move[f] != 0u;
     let range = q_ranges[gid.x];
     var s = q_state[f];
     // The chunk `s` stands at.
@@ -684,6 +809,11 @@ fn bq_scan(@builtin(global_invocation_id) gid: vec3<u32>) {
         let at = gid.x * chunks + i;
         let e = q_chunk[at];
         q_chunk[at] = s;
+        if (moving) {
+            let m = q_trans[at];
+            p0 = m.xy;
+            p1 = m.zw;
+        }
         // Left is (x, y), right is (z, w).
         s = vec4<f32>(
             p0.x * s.x + p0.y * s.y + e.x,
@@ -729,6 +859,36 @@ fn bq_fix(
     }
     let s = q_chunk[cell.x * (bq.frames / CHUNK) + cell.y];
     let base = f * bq.stride + cell.y * CHUNK;
+    if (q_move[f] != 0u) {
+        // [26]
+        if (lid != 0u) {
+            return;
+        }
+        let f0 = bq.at + cell.y * CHUNK;
+        var j = f0 / bq.tile;
+        var i = f0 - j * bq.tile;
+        var k0 = mv_knot(f, j);
+        var k1 = mv_knot(f, j + 1u);
+        var z1 = vec2<f32>(s.x, s.z);
+        var z2 = vec2<f32>(s.y, s.w);
+        for (var t = 0u; t < CHUNK; t = t + 1u) {
+            if (i == bq.tile) {
+                j = j + 1u;
+                i = 0u;
+                k0 = k1;
+                k1 = mv_knot(f, j + 1u);
+            }
+            let u = f32(i) * bq.tile_inv;
+            let cc = k0.c + (k1.c - k0.c) * u;
+            let mix = k0.on + (k1.on - k0.on) * u;
+            let y = z1;
+            z1 = -cc.z * y + z2;
+            z2 = -cc.w * y;
+            q_bus[base + t] = q_bus[base + t] + y * mix;
+            i = i + 1u;
+        }
+        return;
+    }
     for (var k = 0u; k < CHUNK / 256u; k = k + 1u) {
         let t = lid + k * 256u;
         let r = q_pow[f * (CHUNK + 2u) + t];
@@ -741,6 +901,11 @@ fn bq_fix(
 // The key's buses, in bus order, added into the song's master at the window's
 // frame: one add a frame, so the master sums keys in the order they come. A
 // workgroup a page, each with the buses that hold anything there.
+//
+// A bus of notes a channel's gain moves under was summed at unity channel
+// gain, and is multiplied here by that gain, as `keyparse::GainCurve` has it:
+// row `k - 1` to row `k` across tile `k`. Every other bus adds as it always
+// did, to the bit.
 // ---------------------------------------------------------------------------
 
 @group(0) @binding(0) var<uniform> xu: Eu;
@@ -749,6 +914,26 @@ fn bq_fix(
 @group(0) @binding(3) var<storage, read_write> x_out: array<vec2<f32>>;
 /// `[pages][3]`: the page's first frame and its `[lo, hi)` in `x_list`.
 @group(0) @binding(4) var<storage, read> x_items: array<u32>;
+/// Each bus's gain curve, 0 for none, else one more than its index in `x_offs`.
+@group(0) @binding(5) var<storage, read> x_curve: array<u32>;
+/// Every curve's rows, one a gate tile, from tile 0 to its last change.
+@group(0) @binding(6) var<storage, read> x_rows: array<vec2<f32>>;
+/// `[curves][2]`: a curve's first row in `x_rows` and how many it has.
+@group(0) @binding(7) var<storage, read> x_offs: array<u32>;
+
+/// Curve `c`'s gain at song frame `f`.
+fn curve_gain(c: u32, f: u32) -> vec2<f32> {
+    let off = x_offs[c * 2u];
+    let last = x_offs[c * 2u + 1u] - 1u;
+    let k = f / xu.tile;
+    let a = x_rows[off + min(max(k, 1u) - 1u, last)];
+    let b = x_rows[off + min(k, last)];
+    if (all(a == b)) {
+        return a;
+    }
+    let d = (b - a) * xu.tile_inv;
+    return a + d * f32(f - k * xu.tile);
+}
 
 @compute @workgroup_size(256, 1, 1)
 fn mix(
@@ -767,7 +952,13 @@ fn mix(
         let t = page + lid + k * 256u;
         var acc = vec2<f32>(0.0, 0.0);
         for (var i = lo; i < hi; i = i + 1u) {
-            acc = acc + x_bus[x_list[i] * xu.stride + t];
+            let b = x_list[i];
+            let c = x_curve[b];
+            if (c == 0u) {
+                acc = acc + x_bus[b * xu.stride + t];
+            } else {
+                acc = acc + x_bus[b * xu.stride + t] * curve_gain(c - 1u, xu.at + t);
+            }
         }
         x_out[xu.at + t] = x_out[xu.at + t] + acc;
     }
@@ -784,7 +975,7 @@ fn mix(
 
 @group(0) @binding(0) var<uniform> cu: Eu;
 @group(0) @binding(1) var<storage, read_write> c_bus: array<vec2<f32>>;
-/// `[moves][3]`: the bus, the page's first frame, and whether it takes the \[18\]
+/// `[moves][3]`: the bus, the page's first frame, and whether it takes the \[27\]
 @group(0) @binding(2) var<storage, read> c_items: array<u32>;
 
 @compute @workgroup_size(256, 1, 1)
@@ -833,10 +1024,12 @@ fn carry_clear(
 
 //#section warp
 // ---------------------------------------------------------------------------
-// A channel's notes a bend moves under, read back. They were rendered unbent, in
-// `tau`, each key's into a master of its own; here the song's frames take them
-// at the channel's clock, a run of one pitch to a workgroup, with a four-point
-// interpolation. No two runs share a frame.
+// A channel's notes a bend or a gain moves under, read back. They were rendered
+// unbent, in `tau`, or at unity channel gain, each key's into a master of its
+// own; here the song's frames take them at the channel's clock, a run of one
+// pitch and one gain ramp to a workgroup, with a four-point interpolation, and
+// times the channel's gain. No two runs share a frame. A run with no gain to
+// apply carries one and no ramp, which leaves every bit as it was.
 // ---------------------------------------------------------------------------
 
 struct Wu {
@@ -846,10 +1039,10 @@ struct Wu {
     _p2: u32,
 }
 
-const W_RUN: u32 = 5u;
+const W_RUN: u32 = 9u;
 
 @group(0) @binding(0) var<uniform> wu: Wu;
-/// `[items][5]`: the song's first frame, whole `tau`, its fraction, `tau` a \[19\]
+/// `[items][9]`: the song's first frame, whole `tau`, its fraction, `tau` a \[28\]
 @group(0) @binding(1) var<storage, read> w_items: array<u32>;
 @group(0) @binding(2) var<storage, read> w_src: array<vec2<f32>>;
 @group(0) @binding(3) var<storage, read_write> w_dst: array<vec2<f32>>;
@@ -878,6 +1071,8 @@ fn warp(
     let q = w_src[min(i + 1u, last)];
     let d = w_src[min(i + 2u, last)];
     let y = p + 0.5 * x * (q - a + x * (2.0 * a - 5.0 * p + 4.0 * q - d + x * (3.0 * (p - q) + d - a)));
+    let g = vec2<f32>(bitcast<f32>(w_items[b + 5u]), bitcast<f32>(w_items[b + 6u]))
+        + vec2<f32>(bitcast<f32>(w_items[b + 7u]), bitcast<f32>(w_items[b + 8u])) * f32(lid);
     let o = w_items[b] + lid;
-    w_dst[o] = w_dst[o] + y;
+    w_dst[o] = w_dst[o] + y * g;
 }

@@ -271,6 +271,7 @@ pub struct Tick<'a> {
     pub backend: &'a dyn Backend,
     pub stats: BlockStats,
     pub peak_voices: u64,
+    pub peak_effective_voices: u64,
     /// When the first block started.
     pub start: Instant,
     /// This is the last block: the file ran out or `Job::seconds` was reached. \[16\]
@@ -361,6 +362,8 @@ pub struct Summary {
     pub notes_skipped: u64,
     pub voices_spawned: u64,
     pub peak_voices: u64,
+    /// The most voices those alive after any block stood for: see \[31\]
+    pub peak_effective_voices: u64,
     pub stolen: u64,
     pub dropped: u64,
     /// Before limiting, as the command line reports it.
@@ -368,41 +371,41 @@ pub struct Summary {
     pub clipped: u64,
     /// Stopped by the observer rather than by the end of the file.
     pub cancelled: bool,
-    /// Where a render that was stopped left its progress, the `.krsm` that \[31\]
+    /// Where a render that was stopped left its progress, the `.krsm` that \[32\]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkpoint: Option<PathBuf>,
-    /// A stop that was asked to keep none of its progress \[32\]
+    /// A stop that was asked to keep none of its progress \[33\]
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub discarded: bool,
 }
 
-/// A render, described completely: what to read, what to write, and how. \[33\]
+/// A render, described completely: what to read, what to write, and how. \[34\]
 #[derive(Debug, Clone)]
 pub struct Job {
     pub midi: PathBuf,
-    /// `midi` is one note-slice stream written by `kestrel slice`, not a MIDI \[34\]
+    /// `midi` is one note-slice stream written by `kestrel slice`, not a MIDI \[35\]
     pub note_slice: bool,
     /// Layered in order, each merged on top of the ones before it.
     pub soundfonts: Vec<PathBuf>,
-    /// Programs of bank 0 the last soundfont takes over, spelled the way \[35\]
+    /// Programs of bank 0 the last soundfont takes over, spelled the way \[36\]
     pub sf_programs: Option<String>,
     /// The extension picks the container; see [`resolve_output_target`].
     pub out: PathBuf,
     /// An ffmpeg to encode with, instead of searching for one.
     pub ffmpeg: Option<PathBuf>,
-    /// The sample format of a WAV. Encoded containers take float and refuse \[36\]
+    /// The sample format of a WAV. Encoded containers take float and refuse \[37\]
     pub wav_format: wav::SampleFormat,
-    /// Brickwall ceiling in dBFS, when one was chosen. `None` keeps `cfg`'s \[37\]
+    /// Brickwall ceiling in dBFS, when one was chosen. `None` keeps `cfg`'s \[38\]
     pub ceiling_db: Option<f64>,
     /// Stop after this many seconds of audio.
     pub seconds: Option<f64>,
     /// Write one CSV row per block here: the admission diagnostic.
     pub block_csv: Option<PathBuf>,
-    /// Render this one track alone rather than the whole file: its own notes \[38\]
+    /// Render this one track alone rather than the whole file: its own notes \[39\]
     pub track: Option<crate::tracks::TrackPick>,
-    /// Render every track `stems.tracks` names, each alone and to a file of \[39\]
+    /// Render every track `stems.tracks` names, each alone and to a file of \[40\]
     pub stems: Option<crate::tracks::Stems>,
-    /// Checkpoints of a render of one file or one track: where, how often, and \[40\]
+    /// Checkpoints of a render of one file or one track: where, how often, and \[41\]
     pub checkpoint: Option<crate::resume::Spec>,
     pub backend: BackendKind,
     pub cfg: Config,
@@ -415,7 +418,7 @@ pub struct Plan {
     pub(crate) encoder: Option<(crate::ffmpeg::Ffmpeg, &'static crate::ffmpeg::Preset)>,
 }
 
-/// Validate a render and resolve its output, without loading anything. \[41\]
+/// Validate a render and resolve its output, without loading anything. \[42\]
 pub fn plan(job: &Job) -> Result<Plan> {
     let mut cfg = job.cfg.clone();
     if let Some(db) = job.ceiling_db {
@@ -424,7 +427,7 @@ pub fn plan(job: &Job) -> Result<Plan> {
     if job.track.is_some() && job.stems.is_some() {
         bail!("--track renders one track and --tracks renders stems; give one of them");
     }
-    // [42]
+    // [43]
     if (job.track.is_some() || job.stems.is_some())
         && cfg.phase != crate::phase::PhaseSettings::default()
     {
@@ -447,10 +450,10 @@ pub fn plan(job: &Job) -> Result<Plan> {
         );
         cfg.max_voices = crate::tracks::MAX_TOTAL_VOICES;
     }
-    // [43]
+    // [44]
     let stems = job.stems.as_ref().filter(|s| !s.merge);
     if let Some(pick) = job.track {
-        // [44]
+        // [45]
         let h = crate::midi::SmfHeader::read(&job.midi)?;
         if pick.index >= h.tracks.len() {
             bail!(
@@ -464,7 +467,7 @@ pub fn plan(job: &Job) -> Result<Plan> {
     cfg.validate()?;
     let kind = job.backend;
     if kind == BackendKind::Merlin {
-        // [45]
+        // [46]
         if job.stems.is_some() || job.track.is_some() {
             bail!(
                 "--track and --tracks are not available on --backend merlin. Its host memory is \
@@ -474,13 +477,27 @@ pub fn plan(job: &Job) -> Result<Plan> {
         if cfg.phase.active() {
             bail!("analytic phase rotation is not available on --backend merlin");
         }
+        // The user's decision, 2026-12-23: it would only complicate merlin.
+        if cfg.rts.is_some() {
+            bail!("realtime playback simulation (--rts) is not available on --backend merlin");
+        }
     }
-    // [46]
+    if let Some(r) = &cfg.rts {
+        log::info!(
+            target: TARGET,
+            "simulating realtime playback at {} Hz, frame lengths within a tolerance of {}%, {} hitches a minute, seed {}",
+            r.hz,
+            r.tolerance,
+            r.hitches,
+            r.seed
+        );
+    }
+    // [47]
     let target = match stems {
         Some(stems) => resolve_output_target(Path::new(&format!("stem.{}", stems.ext)))?,
         None => resolve_output_target(&job.out)?,
     };
-    // [47]
+    // [48]
     if stems.is_some()
         && matches!(target, Target::Wav)
         && job.wav_format == wav::SampleFormat::Float32
@@ -495,13 +512,13 @@ pub fn plan(job: &Job) -> Result<Plan> {
         cfg.clamp_output = false;
     }
 
-    // [48]
+    // [49]
     if job.note_slice {
-        // [49]
+        // [50]
         if job.track.is_some() || job.stems.is_some() {
             bail!("--note-slice renders one slice stream, which has no tracks to pick from: it does not combine with --track or --tracks");
         }
-        // [50]
+        // [51]
         if kind == BackendKind::Merlin && cfg.merlin_promote_after > 0 {
             bail!(
                 "--note-slice needs --merlin-promote-after 0, and this run has {}.\n\
@@ -551,7 +568,7 @@ pub fn plan(job: &Job) -> Result<Plan> {
     let encoder = match &target {
         Target::Wav => None,
         Target::Encoded(preset) => {
-            // [51]
+            // [52]
             if cfg.limiter_mode == LimiterMode::Off || !cfg.limiter {
                 bail!(
                     "--limiter off cannot be used with .{}: encoding clamps anything \
@@ -561,7 +578,7 @@ pub fn plan(job: &Job) -> Result<Plan> {
                     preset.ext
                 );
             }
-            // [52]
+            // [53]
             if job.wav_format != wav::SampleFormat::Float32 {
                 bail!(
                     "--format pcm16 applies to .wav output only; .{} is encoded from \
@@ -569,7 +586,7 @@ pub fn plan(job: &Job) -> Result<Plan> {
                     preset.ext
                 );
             }
-            // [53]
+            // [54]
             if preset.lossy && job.ceiling_db.is_none() {
                 cfg.limiter_ceiling_db = crate::ffmpeg::LOSSY_CEILING_DB;
             }
@@ -610,7 +627,7 @@ pub fn plan(job: &Job) -> Result<Plan> {
     Ok(Plan { cfg, kind, encoder })
 }
 
-/// A soundfont that drives no LFO should not pay for the machinery. This turns \[54\]
+/// A soundfont that drives no LFO should not pay for the machinery. This turns \[55\]
 pub(crate) fn fit_to_bank(cfg: &mut Config, bank: &Bank) {
     if !bank.uses_lfo {
         cfg.lfo_enabled = false;
@@ -620,7 +637,7 @@ pub(crate) fn fit_to_bank(cfg: &mut Config, bank: &Bank) {
     }
 }
 
-/// Say what the soundfont holds once loaded: its sample pool is what goes to \[55\]
+/// Say what the soundfont holds once loaded: its sample pool is what goes to \[56\]
 pub(crate) fn log_bank(bank: &Bank, took: Option<std::time::Duration>) {
     match took {
         Some(t) => log::info!(target: TARGET, "loaded {} in {t:.2?}", bank.describe()),
@@ -628,33 +645,36 @@ pub(crate) fn log_bank(bank: &Bank, took: Option<std::time::Duration>) {
     }
 }
 
-/// Render `args` as `plan` settled it. \[56\]
+/// Render `args` as `plan` settled it. \[57\]
 pub fn run(
     job: &Job,
     plan: Plan,
     preloaded: Option<Arc<Bank>>,
     obs: &mut dyn Observer,
 ) -> Result<Summary> {
-    let log = observe::open_log(job, &plan);
-    let result = match log {
-        Some(_) => run_inner(job, plan, preloaded, &mut observe::Logged::new(obs)),
-        None => run_inner(job, plan, preloaded, obs),
+    let Some(log) = observe::open_log(job, &plan) else {
+        return run_inner(job, plan, preloaded, obs);
     };
-    if log.is_some() {
-        match &result {
-            Ok(s) => renderlog::note("DONE", &format!("{s:?}")),
-            Err(e) => renderlog::note("ERROR", &format!("{e:#}")),
-        }
+    let mut logged = observe::Logged::new(obs);
+    if parsed_merlin(plan.kind, &plan.cfg) {
+        logged.enable_merlin(log.path(), plan.cfg.profile);
+    }
+    let result = run_inner(job, plan, preloaded, &mut logged);
+    let merlin = logged.finish_merlin(result.as_ref().ok());
+    match &result {
+        Ok(s) if !merlin => renderlog::note("DONE", &format!("{s:?}")),
+        Err(e) => renderlog::note("ERROR", &format!("{e:#}")),
+        _ => {}
     }
     result
 }
 
-/// Merlin's limit on a file's size, here so a refusal costs nothing: every \[57\]
+/// Merlin's limit on a file's size, here so a refusal costs nothing: every \[58\]
 pub fn merlin_takes(job: &Job, plan: &Plan) -> Result<()> {
     if plan.kind != BackendKind::Merlin {
         return Ok(());
     }
-    // [58]
+    // [59]
     let cfg = &plan.cfg;
     if cfg.merlin_key_major && cfg.merlin_key_parse {
         if cfg.edo31 {
@@ -667,7 +687,7 @@ pub fn merlin_takes(job: &Job, plan: &Plan) -> Result<()> {
     merlin_takes_size(&job.midi, std::fs::metadata(&job.midi).map_or(0, |m| m.len()), plan.cfg.merlin_max_file_bytes)
 }
 
-/// `merlin_takes` for a file of `bytes` under `limit`, which a front end asks \[59\]
+/// `merlin_takes` for a file of `bytes` under `limit`, which a front end asks \[60\]
 pub fn merlin_takes_size(midi: &Path, bytes: u64, limit: u64) -> Result<()> {
     if bytes >= limit {
         let gb = |b: u64| b as f64 / 1e9;
@@ -682,16 +702,32 @@ pub fn merlin_takes_size(midi: &Path, bytes: u64, limit: u64) -> Result<()> {
     Ok(())
 }
 
-/// A file written for the 31-EDO template says so by a note key over 127, which no \[60\]
+/// A file written for the 31-EDO template says so by a note key over 127 (not \[61\]
 pub(crate) fn detect_31edo(cfg: &mut Config, midi: &Path) {
-    if !cfg.edo31 && crate::midi::uses_extended_keys(midi).unwrap_or(false) {
+    if cfg.edo31 {
+        return;
+    }
+    let scan = crate::midi::scan_extended_keys(midi).unwrap_or_default();
+    if scan.template() {
         cfg.edo31 = true;
         log::info!(
             target: TARGET,
-            "{} has note keys over 127: it is written for the 31-EDO template, and is played as one",
+            "{} has note keys over 127 and scale/octave tuning: it is written for the 31-EDO template, and is played as one",
+            midi.display()
+        );
+    } else if scan.over_127 {
+        log::info!(
+            target: TARGET,
+            "{} has note keys over 127 but no scale/octave tuning: it is not taken for the 31-EDO template, \
+             and its keys are cut to seven bits, as BASSMIDI plays them (--31edo plays it as the template)",
             midi.display()
         );
     }
+}
+
+fn parsed_merlin(kind: BackendKind, cfg: &Config) -> bool {
+    kind == BackendKind::Merlin && !cfg.merlin_bucket_pass && cfg.merlin_key_major
+        && cfg.merlin_key_major_gpu && cfg.merlin_key_parse
 }
 
 fn run_inner(
@@ -710,7 +746,7 @@ fn run_inner(
         encoder,
     } = plan;
 
-    // [61]
+    // [62]
     let mut ckpt_spec = job.checkpoint.clone();
     if let Some(why) = single::unsupported(job, &cfg) {
         if ckpt_spec.as_ref().is_some_and(|s| s.restore.is_some()) {
@@ -765,16 +801,16 @@ fn run_inner(
             phase.sample_count(), phase.cache_bytes() as f64 / 1048576.0, phase_started.elapsed());
     }
     obs.phase(Phase::OpeningMidi);
-    // [62]
+    // [63]
     if !job.note_slice {
         detect_31edo(&mut cfg, &job.midi);
     }
-    // [63]
+    // [64]
     if job.track.is_some() {
         cfg.max_block_candidates = crate::tracks::candidates_each(&cfg);
     }
     let mut driver = match job.track {
-        // [64]
+        // [65]
         None if job.note_slice => {
             let h = crate::slice::SliceReader::open(&job.midi)?.header;
             log::info!(
@@ -796,7 +832,7 @@ fn run_inner(
         Some(pick) => {
             let t0 = Instant::now();
             let scan = crate::tracks::scan(&job.midi, 0, None)?;
-            let sel = scan.selection(pick.index, pick.setup)?;
+            let sel = scan.selection_keys(pick.index, pick.setup, cfg.edo31)?;
             let t = &scan.tracks[pick.index];
             let setup = sel.tracks.len() - 1;
             log::info!(
@@ -810,6 +846,10 @@ fn run_inner(
                 t.notes(),
                 match (pick.setup, setup) {
                     (crate::tracks::SetupTracks::Ignore, _) => "setup tracks ignored".to_string(),
+                    (crate::tracks::SetupTracks::Channel, _) => format!(
+                        "with every track's controllers on its channels, {} events",
+                        sel.shared.as_ref().map_or(0, |s| s.len())
+                    ),
                     (_, 0) => "no setup tracks".to_string(),
                     (_, 1) => "with the 1 setup track".to_string(),
                     (_, n) => format!("with the {n} setup tracks"),
@@ -819,7 +859,7 @@ fn run_inner(
         }
     };
 
-    // [65]
+    // [66]
     let mut out = match (&saver, &restore) {
         (Some(s), Some(cp)) => {
             let single = cp.header.single.as_ref().context("the checkpoint is not of a render of one file")?;
@@ -846,19 +886,19 @@ fn run_inner(
             (Box::new(g), Some(name), Some(bytes), Some(ids))
         }
         BackendKind::Merlin if cfg.merlin_bucket_pass => {
-            // [66]
+            // [67]
             log::warn!(target: TARGET, "--merlin-bucket-pass: filing notes by key, writing silence");
             let b = crate::merlin::bucket::BucketPass::new(&cfg, bank.clone(), &std::env::temp_dir())?;
             (Box::new(b), None, None, None)
         }
         BackendKind::Merlin if cfg.merlin_key_major => {
-            // [67]
+            // [68]
             if cfg.merlin_key_major_gpu {
                 log::info!(target: TARGET, "merlin: each key convolved over the whole song, on the device");
             } else {
                 log::warn!(target: TARGET, "merlin: the CPU reference renderer, for short files");
             }
-            // [68]
+            // [69]
             let dir = crate::merlin::keystore::filing_dir(&job.midi, &job.out, cfg.merlin_disk_floor);
             let progress = crate::merlin::progress::MerlinProgress::new();
             if cfg.merlin_key_major_gpu {
@@ -868,7 +908,7 @@ fn run_inner(
             (Box::new(k), None, None, None)
         }
         BackendKind::Merlin => {
-            // [69]
+            // [70]
             log::warn!(
                 target: TARGET,
                 "merlin is incomplete: on the notes it convolves, channel bend, \
@@ -887,12 +927,12 @@ fn run_inner(
             let m = crate::merlin::synth::MerlinSynth::new(&cfg, bank.clone())?;
             let name = m.adapter_name().to_string();
             let ids = m.adapter_ids();
-            // [70]
+            // [71]
             (Box::new(m), Some(name), None, Some(ids))
         }
     };
     log::info!(target: TARGET, "rendering with the {} backend", backend.name());
-    // [71]
+    // [72]
     let backend_id = match &adapter {
         Some(a) => format!("gpu: {a}"),
         None => "cpu".to_string(),
@@ -900,7 +940,7 @@ fn run_inner(
     if let Some(s) = saver.as_mut() {
         s.set_run(backend_id.clone(), cfg.max_voices);
     }
-    let mut peak_voices = 0u64;
+    let (mut peak_voices, mut peak_effective_voices) = (0u64, 0u64);
     if let Some(cp) = &restore {
         if cp.header.backend != backend_id {
             bail!(
@@ -929,6 +969,7 @@ fn run_inner(
             );
         }
         peak_voices = single.peak_voices;
+        peak_effective_voices = single.peak_effective_voices;
         log::info!(
             target: TARGET,
             "resuming {} at {:.2}s of audio ({} blocks); its state loaded in {:.2}s",
@@ -966,10 +1007,10 @@ fn run_inner(
     };
 
     let mut cancelled = false;
-    // [72]
+    // [73]
     let mut discarded = false;
     loop {
-        // [73]
+        // [74]
         let done = driver.stats.blocks;
         let stepped = match saver.as_ref() {
             None => driver.next_block(backend.as_mut(), &mut block).map(|more| (more, false)),
@@ -977,7 +1018,7 @@ fn run_inner(
         };
         let (more, held) = match stepped {
             Ok(step) => step,
-            // [74]
+            // [75]
             Err(e) if e.downcast_ref::<crate::merlin::progress::Cancelled>().is_some() => {
                 cancelled = true;
                 break;
@@ -986,8 +1027,11 @@ fn run_inner(
         };
         out.write_block(&block)?;
 
-        let st = backend.stats();
+        let mut st = backend.stats();
+        // A backend that does not count them (merlin's) stands for what it holds.
+        st.effective_voices = st.effective_voices.max(st.active_voices);
         peak_voices = peak_voices.max(st.active_voices);
+        peak_effective_voices = peak_effective_voices.max(st.effective_voices);
 
         if let Some(f) = csv.as_mut() {
             use std::io::Write;
@@ -1019,6 +1063,7 @@ fn run_inner(
             backend: backend.as_ref(),
             stats: st,
             peak_voices,
+            peak_effective_voices,
             start,
             last,
             resumed_secs,
@@ -1038,7 +1083,7 @@ fn run_inner(
                 }
             }
             Some(s) => {
-                // [75]
+                // [76]
                 if obs.cancelled() && obs.discard_progress() {
                     cancelled = true;
                     discarded = true;
@@ -1046,10 +1091,10 @@ fn run_inner(
                 }
                 let stopping = obs.cancelled() || s.stop_hook(driver.stats.blocks);
                 if held {
-                    // [76]
+                    // [77]
                     match out.checkpoint() {
                         Ok(audio) => {
-                            s.save_or_warn(&driver, backend.as_mut(), audio, peak_voices, stopping);
+                            s.save_or_warn(&driver, backend.as_mut(), audio, (peak_voices, peak_effective_voices), stopping);
                         }
                         Err(e) => log::warn!(
                             target: TARGET,
@@ -1062,14 +1107,14 @@ fn run_inner(
                         break;
                     }
                 }
-                // [77]
+                // [78]
             }
         }
     }
 
     obs.phase(Phase::Finishing);
     let bytes = out.finish()?;
-    // [78]
+    // [79]
     if let Some(s) = &saver {
         let partial = s.partial(&job.out);
         if cancelled {
@@ -1077,7 +1122,7 @@ fn run_inner(
                 let _ = std::fs::remove_file(&partial);
             }
             if discarded {
-                // [79]
+                // [80]
                 s.discard();
                 log::warn!(
                     target: TARGET,
@@ -1113,17 +1158,30 @@ fn run_inner(
         // Of what this run rendered: a resumed render's earlier audio was not.
         (secs - resumed_secs) / wall.max(1e-9)
     );
-    log::info!(
-        target: TARGET,
-        "{} notes, {} voices spawned, peak {} concurrent, {} stolen, {} dropped, peak level {:.3}",
-        driver.stats.notes,
-        driver.stats.voices_spawned,
-        peak_voices,
-        st.stolen,
-        // [80]
-        driver.stats.dropped,
-        driver.stats.peak
-    );
+    // [81]
+    let key_major = parsed_merlin(kind, &cfg);
+    if key_major {
+        if driver.stats.blocks > 0 {
+            log::info!(target: TARGET, "{} notes, output peak before clamp {:.6}", driver.stats.notes, driver.output_peak());
+        }
+    } else {
+        log::info!(
+            target: TARGET,
+            "{} notes, {} voices spawned, peak {} concurrent{}, {} stolen, {} dropped, peak level {:.3}",
+            driver.stats.notes,
+            driver.stats.voices_spawned,
+            peak_voices,
+            if peak_effective_voices > peak_voices {
+                format!(" ({peak_effective_voices} effective)")
+            } else {
+                String::new()
+            },
+            st.stolen,
+            // [82]
+            driver.stats.dropped,
+            driver.stats.peak
+        );
+    }
     if cfg.min_velocity > 1 {
         log::info!(
             target: TARGET,
@@ -1132,11 +1190,14 @@ fn run_inner(
             cfg.min_velocity
         );
     }
-    if cfg.coalesce {
+    if cfg.coalesce && !key_major {
         log::info!(
             target: TARGET,
-            "{} duplicate note-ons coalesced into the note-on they repeat, {} rendered unmerged past --coalesce-window",
+            "{} duplicate note-ons coalesced into the note-on they repeat ({} of them of another length, {} of another velocity, {} from another channel), {} not looked up past --coalesce-budget-mib",
             driver.stats.coalesced,
+            driver.stats.coalesced_apart,
+            driver.stats.coalesced_velocity,
+            driver.stats.coalesced_channel,
             driver.stats.coalesce_forced
         );
     }
@@ -1148,7 +1209,7 @@ fn run_inner(
             driver.stats.blocks
         );
     }
-    if cfg.profile {
+    if cfg.profile && !key_major {
         let d = &driver.stats;
         let pct = |v: u64| {
             if d.us_total == 0 {
@@ -1157,7 +1218,7 @@ fn run_inner(
                 v as f64 * 100.0 / d.us_total as f64
             }
         };
-        // [81]
+        // [83]
         let other = d.us_total.saturating_sub(
             d.us_ctrl + d.us_admit + d.us_spawn + d.us_render + d.us_wait,
         );
@@ -1220,6 +1281,7 @@ fn run_inner(
         notes_skipped: driver.stats.notes_skipped,
         voices_spawned: driver.stats.voices_spawned,
         peak_voices,
+        peak_effective_voices,
         stolen: st.stolen,
         dropped: driver.stats.dropped,
         peak_level: driver.stats.peak,
@@ -1230,7 +1292,7 @@ fn run_inner(
     })
 }
 
-/// Everything a front end can show about a render in progress, at one moment. \[82\]
+/// Everything a front end can show about a render in progress, at one moment. \[84\]
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Snapshot {
     pub phase: Phase,
@@ -1242,10 +1304,10 @@ pub struct Snapshot {
     pub render_secs: f64,
     /// Audio rendered so far.
     pub audio_secs: f64,
-    /// Of `audio_secs`, what a resumed render had already made when this run \[83\]
+    /// Of `audio_secs`, what a resumed render had already made when this run \[85\]
     #[serde(skip)]
     pub resumed_secs: f64,
-    /// Track data read so far, and in the whole file. A streamed MIDI has no \[84\]
+    /// Track data read so far, and in the whole file. A streamed MIDI has no \[86\]
     pub bytes_read: u64,
     pub bytes_total: u64,
     pub blocks: u64,
@@ -1253,8 +1315,11 @@ pub struct Snapshot {
     pub notes: u64,
     /// Voices sounding after the last block.
     pub voices: u64,
+    /// The voices those stand for: more than `voices` when coalescing has made one \[87\]
+    pub effective_voices: u64,
     pub max_voices: u32,
     pub peak_voices: u64,
+    pub peak_effective_voices: u64,
     /// Voices killed to make room, cumulative.
     pub stolen: u64,
     /// Note-ons refused, cumulative.
@@ -1267,14 +1332,14 @@ pub struct Snapshot {
     pub backend: Option<String>,
     pub adapter: Option<String>,
     pub tracks: u16,
-    /// Device buffers this render allocated. Not the whole GPU's usage; that \[85\]
+    /// Device buffers this render allocated. Not the whole GPU's usage; that \[88\]
     pub device_bytes: Option<u64>,
-    /// The whole adapter's memory, every process on it counted, once the first \[86\]
+    /// The whole adapter's memory, every process on it counted, once the first \[89\]
     pub gpu_memory: Option<crate::gpu::vram::GpuMemory>,
-    /// This process's resident memory now, and its highest since the monitor \[87\]
+    /// This process's resident memory now, and its highest since the monitor \[90\]
     pub host_rss_bytes: Option<u64>,
     pub host_rss_peak_bytes: Option<u64>,
-    /// A per-track render's tracks, once it is rendering. Its sums are also \[88\]
+    /// A per-track render's tracks, once it is rendering. Its sums are also \[91\]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub per_track: Option<TrackProgress>,
     /// A per-key merlin render's stage, keys and device, once it has begun.
@@ -1283,7 +1348,7 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// How far along, 0 to 1: the MIDI's track data read, once the file is \[89\]
+    /// How far along, 0 to 1: the MIDI's track data read, once the file is \[92\]
     pub fn progress(&self) -> Option<f64> {
         // A merlin render reads no events, so its bar is its own stage's.
         if let Some(m) = &self.merlin {
@@ -1302,7 +1367,7 @@ impl Snapshot {
             .then(|| (self.bytes_read as f64 / self.bytes_total as f64).min(1.0))
     }
 
-    /// Audio the render has made so far: `audio_secs`, or for a per-track \[90\]
+    /// Audio the render has made so far: `audio_secs`, or for a per-track \[93\]
     pub fn audio_done(&self) -> f64 {
         match &self.per_track {
             Some(p) => p.length_secs * self.progress().unwrap_or(0.0),
@@ -1310,12 +1375,12 @@ impl Snapshot {
         }
     }
 
-    /// Seconds of audio per second of rendering, over the render so far: the \[91\]
+    /// Seconds of audio per second of rendering, over the render so far: the \[94\]
     pub fn speed(&self) -> Option<f64> {
         (self.render_secs > 0.2).then(|| (self.audio_done() - self.resumed_secs).max(0.0) / self.render_secs)
     }
 
-    /// Seconds of rendering left, extrapolated from progress. `None` until \[92\]
+    /// Seconds of rendering left, extrapolated from progress. `None` until \[95\]
     pub fn eta_secs(&self) -> Option<f64> {
         if let Some(m) = &self.merlin {
             return m.eta_secs();
@@ -1337,7 +1402,7 @@ pub enum Event {
         #[serde(flatten)]
         setup: Setup,
     },
-    /// The render ended normally or was cancelled. Always the last event of a \[93\]
+    /// The render ended normally or was cancelled. Always the last event of a \[96\]
     Summary {
         t: f64,
         #[serde(flatten)]
@@ -1347,7 +1412,7 @@ pub enum Event {
     Failed { t: f64, message: String },
 }
 
-/// A render's live state, shared between the thread rendering it and any \[94\]
+/// A render's live state, shared between the thread rendering it and any \[97\]
 pub struct Monitor {
     created: Instant,
     inner: Mutex<Inner>,
@@ -1363,7 +1428,7 @@ struct Inner {
     phase_since: Option<Instant>,
     render_started: Option<Instant>,
     events: Vec<Event>,
-    /// Started when the render reports its adapter, and stopped when the \[95\]
+    /// Started when the render reports its adapter, and stopped when the \[98\]
     vram: Option<crate::gpu::vram::VramWatch>,
     /// A per-key merlin render's progress, and its stop.
     merlin: Option<Arc<crate::merlin::progress::MerlinProgress>>,
@@ -1381,7 +1446,7 @@ impl Monitor {
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        // [96]
+        // [99]
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -1404,7 +1469,7 @@ impl Monitor {
             if let Some(m) = &inner.merlin {
                 use crate::merlin::progress::Stage;
                 let m = m.snapshot();
-                // [97]
+                // [100]
                 if matches!(snap.phase, Phase::Starting | Phase::PreparingDevice | Phase::Rendering) {
                     match m.stage {
                         Stage::Arming => {
@@ -1429,14 +1494,14 @@ impl Monitor {
         snap
     }
 
-    /// Every event from index `from` on, and the index to pass next time. \[98\]
+    /// Every event from index `from` on, and the index to pass next time. \[101\]
     pub fn events_since(&self, from: usize) -> (Vec<Event>, usize) {
         let inner = self.lock();
         let from = from.min(inner.events.len());
         (inner.events[from..].to_vec(), inner.events.len())
     }
 
-    /// Ask the render to stop after the block it is on. A render that saves \[99\]
+    /// Ask the render to stop after the block it is on. A render that saves \[102\]
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Release);
         // A merlin render is inside its first block and never asks.
@@ -1445,7 +1510,7 @@ impl Monitor {
         }
     }
 
-    /// [`cancel`](Monitor::cancel), and the progress is not wanted: see \[100\]
+    /// [`cancel`](Monitor::cancel), and the progress is not wanted: see \[103\]
     pub fn cancel_discarding(&self) {
         self.discard.store(true, Ordering::Release);
         self.cancel.store(true, Ordering::Release);
@@ -1467,7 +1532,7 @@ impl Monitor {
         }
     }
 
-    /// Record how a render ended. [`run_monitored`] does this; a caller that \[101\]
+    /// Record how a render ended. [`run_monitored`] does this; a caller that \[104\]
     pub fn finish(&self, result: &Result<Summary>) {
         let now = Instant::now();
         let t = self.secs(now);
@@ -1499,7 +1564,7 @@ impl Monitor {
     }
 }
 
-/// How often the observer walks every track to count the bytes read. The \[102\]
+/// How often the observer walks every track to count the bytes read. The \[105\]
 const BYTES_EVERY: Duration = Duration::from_millis(50);
 
 /// The [`Observer`] half of a [`Monitor`].
@@ -1513,7 +1578,7 @@ impl Observer for MonitorObserver {
         let now = Instant::now();
         let t = self.monitor.secs(now);
         let mut inner = self.monitor.lock();
-        // [103]
+        // [106]
         if inner.snap.phase == phase {
             return;
         }
@@ -1565,7 +1630,9 @@ impl Observer for MonitorObserver {
         snap.blocks = d.blocks;
         snap.notes = d.notes;
         snap.voices = tick.stats.active_voices;
+        snap.effective_voices = tick.stats.effective_voices;
         snap.peak_voices = tick.peak_voices;
+        snap.peak_effective_voices = tick.peak_effective_voices;
         snap.stolen = tick.stats.stolen;
         snap.dropped = d.dropped;
         snap.peak_level = d.peak;
@@ -1614,7 +1681,7 @@ impl Observer for MonitorObserver {
     }
 }
 
-/// [`run`], reporting into `monitor`, which is marked finished however the \[104\]
+/// [`run`], reporting into `monitor`, which is marked finished however the \[107\]
 pub fn run_monitored(
     job: &Job,
     plan: Plan,
@@ -1653,7 +1720,7 @@ mod tests {
         resolve_output_target(Path::new(p)).map_err(|e| e.to_string())
     }
 
-    /// The bug this guards: `-o mix.mp3` wrote a RIFF/WAVE file named `.mp3` \[105\]
+    /// The bug this guards: `-o mix.mp3` wrote a RIFF/WAVE file named `.mp3` \[108\]
     #[test]
     fn wav_and_every_preset_resolve_and_nothing_else_does() {
         assert!(matches!(target("out/mix.wav"), Ok(Target::Wav)));
@@ -1674,7 +1741,7 @@ mod tests {
         }
     }
 
-    /// A typo should name the thing it probably meant. These four are the ones \[106\]
+    /// A typo should name the thing it probably meant. These four are the ones \[109\]
     #[test]
     fn a_near_miss_extension_suggests_the_real_one() {
         for (typo, want) in [
@@ -1692,7 +1759,7 @@ mod tests {
         }
     }
 
-    /// A real container Kestrel does not write is a considered request, not a \[107\]
+    /// A real container Kestrel does not write is a considered request, not a \[110\]
     #[test]
     fn a_real_but_unsupported_container_is_not_treated_as_a_typo() {
         let e = target("out/mix.aiff").unwrap_err();
@@ -1712,9 +1779,9 @@ mod tests {
     fn edit_distance_is_a_metric_on_the_cases_that_matter() {
         assert_eq!(edit_distance("opus", "opus"), 0);
         assert_eq!(edit_distance("opis", "opus"), 1);
-        // [108]
+        // [111]
         assert_eq!(edit_distance("fkac", "flac"), 1);
-        // [109]
+        // [112]
         assert_eq!(edit_distance("flca", "flac"), 2);
         assert_eq!(edit_distance("", "wav"), 3);
     }
@@ -1728,6 +1795,7 @@ mod tests {
             notes_skipped: 0,
             voices_spawned: 4,
             peak_voices: 5,
+            peak_effective_voices: 5,
             stolen: 0,
             dropped: 0,
             peak_level: 0.5,
@@ -1738,7 +1806,7 @@ mod tests {
         }
     }
 
-    /// A reader that looks rarely still sees every phase, in order; a reader \[110\]
+    /// A reader that looks rarely still sees every phase, in order; a reader \[113\]
     #[test]
     fn a_monitor_keeps_every_event_for_every_reader() {
         use super::{Event, Monitor, Observer, Phase, Setup};
@@ -1795,7 +1863,7 @@ mod tests {
         assert!(obs.cancelled());
     }
 
-    /// Progress, speed and the estimate say nothing until they mean \[111\]
+    /// Progress, speed and the estimate say nothing until they mean \[114\]
     #[test]
     fn derived_figures_wait_until_they_mean_something() {
         use super::Snapshot;
@@ -1812,7 +1880,7 @@ mod tests {
         assert_eq!(s.eta_secs(), None);
     }
 
-    /// A per-track render's progress is its notes read and its blocks inside \[112\]
+    /// A per-track render's progress is its notes read and its blocks inside \[115\]
     #[test]
     fn a_per_track_render_is_measured_by_its_notes_and_its_file() {
         use super::{Snapshot, TrackProgress, PER_TRACK_NOTE_SHARE};
@@ -1845,7 +1913,7 @@ mod tests {
         assert_eq!(s.progress(), Some(0.8));
     }
 
-    /// The progress feed's wire format is this serialisation, so it is pinned: \[113\]
+    /// The progress feed's wire format is this serialisation, so it is pinned: \[116\]
     #[test]
     fn events_serialise_with_a_type_tag_and_snake_case_names() {
         use super::{Event, Phase};

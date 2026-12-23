@@ -39,6 +39,11 @@ const F_AGE: u32 = 24u;
 const F_REL_AGE: u32 = 25u;
 const VOICE_FIELDS: u32 = {{VOICE_FIELDS}}u;
 // [8]
+const COUNT_NOTES: bool = {{COUNT_NOTES}};
+const MERGE_LENGTHS: bool = {{MERGE_LENGTHS}};
+const F_COPIES: u32 = VOICE_FIELDS - 1u;
+const COPIES_OPENING: u32 = 0x80000000u;
+// [9]
 const ANALYTIC: bool = {{ANALYTIC}};
 const F_ROT_C: u32 = {{ROTATION_BASE}}u;
 const F_ROT_S: u32 = F_ROT_C + 1u;
@@ -55,19 +60,23 @@ const VF_LOOP_UNTIL_RELEASE: u32 = 2u;
 
 const RP_FILTER: u32 = 1u;
 const RP_MOD_ENV: u32 = 2u;
-// [9]
+// [10]
 const RP_SHORT_RELEASE: u32 = 4u;
 
-// [10]
+// [11]
 const SLOT_MASK: u32 = 0x7FFFu;
 // The part of F_NOTE_HI that is the note id. Mirrors `voice::NOTE_HI_MASK`.
 const NOTE_HI_MASK: u32 = 0xFFFFu;
+// The rest mirrors `voice::STACK_SHIFT`, `STACK_ONE` and `STEAL_CAP`.
+const STACK_SHIFT: u32  = 16u;
+const STACK_ONE: u32    = 1016u;
+const STEAL_CAP: f32    = 32.0;
 
 const INTERP_NEAREST: u32 = 0u;
 const INTERP_LINEAR: u32 = 1u;
 const INTERP_CUBIC: u32 = 2u;
 
-// [11]
+// [12]
 
 const S_LIVE: u32       = 0u;
 const S_LIVE_NEW: u32   = 1u;
@@ -82,6 +91,9 @@ const S_DROPPED: u32    = 9u;
 const S_PEAK_BITS: u32  = 10u;
 const S_SORT_BIT: u32   = 11u;
 const S_TOTAL0: u32     = 12u;
+// The note-ons the live voices stand for, 64 bits of it.
+const S_NOTES_LO: u32   = 13u;
+const S_NOTES_HI: u32   = 14u;
 const STATE_SLOTS: u32  = 16u;
 
 // Substituted from Config so the compiler sees literals.
@@ -92,30 +104,32 @@ const TILE: u32 = {{TILE}}u;
 // Frames between note-off gate checks. A multiple of TILE.
 const GATE_TILE: u32 = {{GATE_TILE}}u;
 const TILES_PER_GATE: u32 = GATE_TILE / TILE;
-// [12]
+// [13]
 const GAIN_RAMP: bool = {{GAIN_RAMP}};
 const INV_GATE_TILE: f32 = 1.0 / f32(GATE_TILE);
 // Ramp biquad coefficients across a gate tile. See `Config::filter_ramp`.
 const FILTER_RAMP: bool = {{FILTER_RAMP}};
 // A release frame no voice can reach, meaning "nothing due".
 const NO_RELEASE: u32 = 0xFFFFFFFFu;
-// [13]
-const ENV_STEP: u32 = {{ENV_STEP}}u;
 // [14]
-const NOTE_GRID: bool = {{NOTE_GRID}};
+const ENV_STEP: u32 = {{ENV_STEP}}u;
 // [15]
+const NOTE_GRID: bool = {{NOTE_GRID}};
+// [16]
+const INSTANT_NOTES: bool = {{INSTANT_NOTES}};
+// [17]
 const GRID_SHIFT: u32 = 15u;
 const GRID_MASK: u32 = 0x1FFFu;
 // Whether this build evaluates SF2 LFOs at all. See `Config::lfo_enabled`.
 const USE_LFO: bool = {{USE_LFO}};
-// [16]
+// [18]
 const USE_LFO_VOLUME: bool = {{USE_LFO_VOLUME}};
 const USE_LFO_PITCH: bool = {{USE_LFO_PITCH}};
-// [17]
-const USE_MOD_ENV: bool = {{USE_MOD_ENV}};
-// [18]
-const SAMPLE_RATE_F: f32 = {{SAMPLE_RATE}}.0;
 // [19]
+const USE_MOD_ENV: bool = {{USE_MOD_ENV}};
+// [20]
+const SAMPLE_RATE_F: f32 = {{SAMPLE_RATE}}.0;
+// [21]
 const MOD_ENV_ATTACK_SCALE: f32 = 0.12542917;
 
 struct RegionParams {
@@ -129,7 +143,7 @@ struct RegionParams {
     b1: f32,
     a1: f32,
     a2: f32,
-    // [20]
+    // [22]
     flags: u32,
     mod_lfo_inc: u32,
     vib_lfo_inc: u32,
@@ -139,7 +153,7 @@ struct RegionParams {
     lfo_pitch: u32,
 };
 
-// [21]
+// [23]
 struct ModEnvParams {
     delay_frames: u32,
     attack_frames: u32,
@@ -172,7 +186,7 @@ fn rp_mod_volume(p: RegionParams) -> f32 {
     return f32(bitcast<i32>(p.flags) >> 16u);
 }
 
-/// SF2's LFO waveform: a triangle starting at zero and rising, in [-1, 1]. \[22\]
+/// SF2's LFO waveform: a triangle starting at zero and rising, in [-1, 1]. \[24\]
 fn lfo_tri(phase: u32) -> f32 {
     let t = f32(phase + 0x40000000u) * (1.0 / 4294967296.0);
     return 1.0 - abs(4.0 * t - 2.0);
@@ -205,20 +219,20 @@ struct Uniforms {
     /// Non-zero to steal by envelope level rather than by age.
     steal_by_level: u32,
 
-    /// Half-width of the modulation envelope's pitch-factor table, in \[23\]
+    /// Half-width of the modulation envelope's pitch-factor table, in \[25\]
     menv_factor_half: u32,
     /// Where the shared `log2` mantissa table starts in `menv_factors`.
     menv_log2_base: u32,
-    /// Where portamento's speeds, and then its exponent table, start in \[24\]
+    /// Where portamento's speeds, and then its exponent table, start in \[26\]
     glide_base: u32,
-    /// Frame 0 of this block's position on the envelope grid: the frames \[25\]
+    /// Frame 0 of this block's position on the envelope grid: the frames \[27\]
     env_phase: u32,
 
-    /// Channels in a controller row: sixteen for each MIDI port the file has \[26\]
+    /// Channels in a controller row: sixteen for each MIDI port the file has \[28\]
     chan_count: u32,
-    /// Words of `[base, run]` meta before the note-off runs in `gates`, which \[27\]
+    /// Words of `[base, run]` meta before the note-off runs in `gates`, which \[29\]
     off_meta_words: u32,
-    /// The first render workgroup of this submission: a block's render pass \[28\]
+    /// The first render workgroup of this submission: a block's render pass \[30\]
     render_wg_base: u32,
     // Always 0, written by the host: a `+0.0` the compiler cannot see (`reduce.wgsl`).
     zero: u32,
@@ -230,32 +244,33 @@ const CHAN_ACTIVE_GAIN: u32 = 2u;
 const CHAN_ACTIVE_VARIANT: u32 = 4u;
 const CHAN_ACTIVE_CUT: u32 = 8u;
 
-// [29]
+// [31]
 
-// [30]
+// [32]
 const CHAN_FIELDS: u32 = 8u;
 const CHAN_BEND: u32 = 0u;
 const CHAN_GAIN_L: u32 = 1u;
 const CHAN_GAIN_R: u32 = 2u;
 const CHAN_VARIANT: u32 = 3u;
 const CHAN_CUT: u32 = 4u;
-// [31]
+// [33]
 const CHAN_CUT_ID_LO: u32 = 5u;
 const CHAN_CUT_ID_HI: u32 = 6u;
 // Fractional bits in a bend factor. Matches BEND_FRAC_BITS on the host.
 const BEND_SHIFT: u32 = 24u;
 
-// [32]
+// [34]
 fn steal_key(hi: u32, lo: u32, level_bits: u32) -> vec2<u32> {
     if (u.steal_by_level == 0u) {
         return vec2<u32>(hi & NOTE_HI_MASK, lo);
     }
-    let level = max(bitcast<f32>(level_bits), 0.0);
-    let q = u32(min(level, 1.0) * 65535.0);
-    return vec2<u32>((q << 16u) | (hi & 0xFFFFu), lo);
+    let stack = bitcast<f32>((((hi >> STACK_SHIFT) & 0xFFu) + STACK_ONE) << 20u);
+    let level = min(max(bitcast<f32>(level_bits), 0.0), 1.0);
+    let q = u32(min(level * stack, STEAL_CAP) * 65535.0);
+    return vec2<u32>((q << 11u) | (hi & 0x7FFu), lo);
 }
 
-// [33]
+// [35]
 fn mul32(a: u32, b: u32) -> vec2<u32> {
     let a0 = a & 0xFFFFu;
     let a1 = a >> 16u;
@@ -272,7 +287,7 @@ fn mul32(a: u32, b: u32) -> vec2<u32> {
     return vec2<u32>(lo, hi);
 }
 
-// [34]
+// [36]
 fn scale64(hi: u32, lo: u32, factor: u32) -> vec2<u32> {
     let pl = mul32(lo, factor);   // product bits 0..63
     let ph = mul32(hi, factor);   // product bits 32..95
@@ -304,7 +319,7 @@ fn frac_of(lo: u32) -> f32 {
     return f32(lo) * (1.0 / 4294967296.0);
 }
 
-// [35]
+// [37]
 fn neighbour_index(idx: u32, off: i32, looping: bool, ls: u32, le: u32, len: u32) -> u32 {
     let raw = i32(idx) + off;
     if (looping) {
@@ -318,13 +333,13 @@ fn neighbour_index(idx: u32, off: i32, looping: bool, ls: u32, le: u32, len: u32
     return u32(clamp(raw, 0, i32(len) - 1));
 }
 
-// [36]
+// [38]
 
-// [37]
+// [39]
 const MOD_ENV_LOG2_BITS: u32 = 10u;
 const MOD_ENV_LOG2_FRAC_BITS: u32 = 8u;
 
-// [38]
+// [40]
 fn biquad_lowpass_pre(fc: f32, q_gain: f32, inv_2q: f32, sr: f32) -> vec4<f32> {
     let w0 = 6.2831855 * clamp(fc / sr, 1.0e-5, 0.49);
     let sin_w0 = sin(w0);
@@ -339,18 +354,18 @@ fn biquad_lowpass_pre(fc: f32, q_gain: f32, inv_2q: f32, sr: f32) -> vec4<f32> {
     return vec4<f32>(b0, b1, a1, a2);
 }
 
-// [39]
+// [41]
 const MOD_ENV_CENTS_STEPS: f32 = 64.0;
 
-// [40]
+// [42]
 fn mod_env_pitch_index(cents: f32, half: u32) -> u32 {
-    // [41]
+    // [43]
     let q = round(cents * MOD_ENV_CENTS_STEPS);
     let i = q + f32(half);
     return u32(clamp(i, 0.0, f32(half * 2u)));
 }
 
-// [42]
+// [44]
 fn quantise_level(x: f32) -> f32 {
     let t = i32(clamp(x, -2.0, 2.0) * 4194304.0);
     return f32(t) * (1.0 / 4194304.0);

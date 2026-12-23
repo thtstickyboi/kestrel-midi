@@ -40,74 +40,78 @@
 /// What the heartbeat says: whether the render is in its block loop, and how
 /// many blocks it has finished. See `crate::falconeye::watch`.
 
-[4] src/falconeye/renderlog.rs:70
+[4] src/falconeye/renderlog.rs:65
+// The heartbeat is independent of sampling and file I/O. The weak handle
+// does not keep a job alive after the render ends.
+
+[5] src/falconeye/renderlog.rs:83
 /// Log every render from now on, into `logs/` beside the executable, or the
 /// folder [`DIR_VAR`] names. `front_end` goes in each header.
 
-[5] src/falconeye/renderlog.rs:82
+[6] src/falconeye/renderlog.rs:95
 /// Start a watcher with every log from now on, as `exe --force-cli falconeye`.
 /// Only a front end knows that its executable has that command.
 
-[6] src/falconeye/renderlog.rs:90
+[7] src/falconeye/renderlog.rs:103
 /// Where the render is, for the watcher's heartbeat: in the block loop or
 /// not, and the blocks it has finished. A block count that stops moving
 /// while rendering is how a hang shows.
 
-[7] src/falconeye/renderlog.rs:102
+[8] src/falconeye/renderlog.rs:115
 /// The arguments the next render was started with, as the user would type
 /// them. Recorded in its header. Call it before each render.
 
-[8] src/falconeye/renderlog.rs:111
+[9] src/falconeye/renderlog.rs:124
     // A new render: until it opens a log of its own, there is none to point
     // at, and a failure before that must not point at the last render's.
 
-[9] src/falconeye/renderlog.rs:121
+[10] src/falconeye/renderlog.rs:134
 /// A log record, from a front end's logger. Written only while a render's log
 /// is open: Kestrel's own at info and above, a dependency's at warn and above.
 
-[10] src/falconeye/renderlog.rs:137
+[11] src/falconeye/renderlog.rs:150
 /// Whether a logger should pass a record at this level and target on to
 /// [`record`]: what a front end's `Log::enabled` adds to its own filter.
 
-[11] src/falconeye/renderlog.rs:185
+[12] src/falconeye/renderlog.rs:198
         // Unbuffered, so every line is with the OS the moment it is written
         // and survives this process dying. A failed write is dropped: a log
         // is never a reason to stop a render.
 
-[12] src/falconeye/renderlog.rs:192
+[13] src/falconeye/renderlog.rs:205
 /// An open render log. Dropping it closes the log, noting a panic if one is
 /// unwinding through it.
 
-[13] src/falconeye/renderlog.rs:203
+[14] src/falconeye/renderlog.rs:216
     /// Close the log and delete it: for a log that turned out to hold nothing
     /// worth keeping, such as an environment check that found nothing wrong.
 
-[14] src/falconeye/renderlog.rs:253
+[15] src/falconeye/renderlog.rs:266
             // No console, so closing the render's window does not close the
             // watcher too, and Ctrl+C there does not reach it.
 
-[15] src/falconeye/renderlog.rs:262
+[16] src/falconeye/renderlog.rs:275
             // The same on Linux and macOS: a process group of its own, so
             // Ctrl+C in the render's terminal, and the hangup when that
             // terminal closes, reach the render and not the watcher.
 
-[16] src/falconeye/renderlog.rs:277
+[17] src/falconeye/renderlog.rs:290
         // A thread of its own, so a render stuck waiting on the device still
         // beats, and the watcher can tell stuck from gone.
 
-[17] src/falconeye/renderlog.rs:305
+[18] src/falconeye/renderlog.rs:318
         // Before the pipe closes: the filter must never write to a handle
         // that is gone.
 
-[18] src/falconeye/renderlog.rs:319
+[19] src/falconeye/renderlog.rs:332
 /// Open a log for the render `midi` names, if logging is on. `header` is
 /// written first, one line at a time; see `session`.
 
-[19] src/falconeye/renderlog.rs:329
+[20] src/falconeye/renderlog.rs:342
 /// What a render's log is the log of, as its header and its watcher's report
 /// name it.
 
-[20] src/falconeye/renderlog.rs:335
+[21] src/falconeye/renderlog.rs:348
 /// Open a log for the guided renderer's environment check, with a watcher, if
 /// logging is on. The check is the first thing to open the graphics drivers, and
 /// before 1.4.0 a driver that crashed there left nothing (a user's laptop GPU,
@@ -115,28 +119,28 @@
 /// wrong discards it ([`Guard::discard`]), so the folder holds only logs worth
 /// reading.
 
-[21] src/falconeye/renderlog.rs:398
+[22] src/falconeye/renderlog.rs:413
 /// Where this function was loaded. A backtrace's addresses are only useful
 /// against the build's .pdb once the module's base is known; this function's
 /// address in the .pdb, subtracted from this, gives it, with no system call.
 
-[22] src/falconeye/renderlog.rs:415
+[23] src/falconeye/renderlog.rs:430
 /// Where logs go by default: `logs/` beside the executable, or, where that
 /// cannot be written, the user's local application data.
 
-[23] src/falconeye/renderlog.rs:462
-/// Delete all but the newest `keep` render logs in `dir`. Only `.log` files:
-/// nothing else in the folder is touched.
+[24] src/falconeye/renderlog.rs:477
+/// Retain the newest logs and prune only their verified Merlin companions
+/// when the matching text log was successfully removed.
 
-[24] src/falconeye/renderlog.rs:481
+[25] src/falconeye/renderlog.rs:498
 /// Delete all but the newest watcher reports in `dir`: `KEEP` of the crash
 /// and hang reports, and five minidumps, which can be large.
 
-[25] src/falconeye/renderlog.rs:507
+[26] src/falconeye/renderlog.rs:524
 /// Write a panic to the open log from the panic hook, with a backtrace,
 /// before unwinding reaches anything that might fail on the way out. Chained
 /// ahead of whatever hook the front end set, which still runs.
 
-[26] src/falconeye/renderlog.rs:531
+[27] src/falconeye/renderlog.rs:548
         // `{:#}` prints each frame's address as well as its symbol, which is
         // what a release build without its .pdb has to go on.

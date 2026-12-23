@@ -1,0 +1,15 @@
+# Comments extracted from src/falconeye/merlin_log.rs
+#
+# Numbers are positions in the shipped file, counted from the top.
+# They are regenerated for every release and are NOT stable across
+# versions -- these files ship beside the code they belong to, so
+# they always match it. The development tree keeps every comment
+# inline; its history is the place to compare versions.
+
+[1] src/falconeye/merlin_log.rs:5
+//! A key-major render can spend minutes in its first block. One reader per
+//! logged job samples the existing progress handle while the caller waits.
+
+[2] src/falconeye/merlin_log.rs:48
+// Only prune a companion created by this writer, never an unrelated file
+// that blocked create_new. Check a bounded prefix, even on damaged input.

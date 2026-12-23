@@ -11,7 +11,7 @@
 //!
 //! Listing the adapters is the first thing Kestrel asks of the graphics drivers,
 //! and it asks every backend's: Vulkan's loader with the layers other programs
-//! install into it, DX12, and OpenGL. A driver that crashes there takes the
+//! install into it, DX12, and until 2026-12-22 OpenGL. A driver that crashes there takes the
 //! process with it before anything can be said. On 2026-10-23 a user's discrete GPU
 //! (4 GB, so a laptop, with an integrated GPU beside it) ended the guided renderer
 //! at "Looking for GPU adapters", 9 s in, with nothing on screen: no error, no
@@ -77,53 +77,53 @@
 /// machine report, which is handed its executable rather than reading the
 /// process's.
 
-[12] src/gpu/listing.rs:196
+[12] src/gpu/listing.rs:195
 /// The adapters on `backends`, listed in this process. The instance is made for
 /// those backends only: creating Vulkan's alone loads its layers, so a listing of
 /// DX12 must not create it.
 
-[13] src/gpu/listing.rs:210
+[13] src/gpu/listing.rs:209
 /// Each of `backends` this build has in a child of `exe`, all at once, each
 /// stopped if it has not finished within `timeout`. Not kept for [`list`].
 
-[14] src/gpu/listing.rs:217
+[14] src/gpu/listing.rs:216
 /// Each of `backends` in a child of `exe`, all at once. A backend whose listing
 /// did not finish is logged, and avoided from here on.
 
-[15] src/gpu/listing.rs:255
+[15] src/gpu/listing.rs:254
 /// One backend's listing, in a child of `exe`: its adapters, or how the child
 /// ended before it had listed them.
 
-[16] src/gpu/listing.rs:259
+[16] src/gpu/listing.rs:258
     // Its stderr goes to a file, as the self-test's does: its last lines are worth
     // quoting when it fails, and a pipe nobody reads could fill and stop it.
 
-[17] src/gpu/listing.rs:293
+[17] src/gpu/listing.rs:292
                     // Its crash filter is waiting: the process is whole until it is
                     // released, so its modules can still be read.
 
-[18] src/gpu/listing.rs:347
+[18] src/gpu/listing.rs:346
 /// The child: `kestrel --force-cli list-adapters --backend <name>`, started by
 /// [`list_one`]. Prints each adapter as a JSON line, then [`DONE`].
 
-[19] src/gpu/listing.rs:352
+[19] src/gpu/listing.rs:351
     // A native crash while listing is told to whoever reads stdout, and waits
     // while it reads where the crash was. See `winsys`.
 
-[20] src/gpu/listing.rs:369
+[20] src/gpu/listing.rs:368
 /// Fail on purpose while listing a backend, `KESTREL_LIST_CRASH=<kind>@<backend>`,
 /// to see what a driver that crashes or hangs there does to the listing: `segv`
 /// crashes with an access violation, `hang` stops, `exit` exits with code 3. Dev
 /// builds only, like `KESTREL_SELFTEST_CRASH`.
 
-[21] src/gpu/listing.rs:454
+[21] src/gpu/listing.rs:451
     /// What a child prints is what the lister reads back, backend and kind
     /// included, which wgpu cannot serialise in this build.
 
-[22] src/gpu/listing.rs:491
+[22] src/gpu/listing.rs:488
     /// A listing is each backend's in the order asked for: its adapters, or
     /// how it failed, and a failed backend costs only itself.
 
-[23] src/gpu/listing.rs:528
+[23] src/gpu/listing.rs:531
     /// A backend asked for by name is the only one listed: `--gpu-backend` is
     /// how someone whose Vulkan crashes keeps Kestrel away from it.

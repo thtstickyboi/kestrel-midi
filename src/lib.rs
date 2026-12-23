@@ -4,6 +4,7 @@
 
 //! GPU-accelerated SoundFont/SFZ synthesizer for black MIDI. \[1\]
 
+pub(crate) mod agree;
 pub mod backend;
 pub mod bank;
 pub(crate) mod coalesce;
@@ -26,6 +27,7 @@ pub mod phase;
 pub mod porta;
 pub mod resample;
 pub mod resume;
+pub mod rts;
 pub mod session;
 pub mod sf2;
 pub mod sfz;
@@ -42,6 +44,8 @@ pub use backend::{Backend, BlockStats};
 pub use bank::Bank;
 pub use config::{BackendKind, Config, EnvelopeCurve, Interpolation, StealRule};
 pub use driver::Driver;
+/// The coalescing look-ahead run on its own, for `examples/drain_bench.rs`.
+pub use coalesce::{run_reader, ReaderRun};
 
 use anyhow::{bail, Result};
 use std::path::Path;

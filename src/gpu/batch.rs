@@ -500,6 +500,7 @@ impl BatchPipelines {
 #[derive(Default)]
 struct Lane {
     live: u32,
+    effective: u64,
     parity: u32,
     env_phase: u32,
     stolen: u64,
@@ -711,7 +712,7 @@ impl GpuBatch {
             partials: cfg.block_frames * 2 * max_render_workgroups(cfg),
             out: cfg.block_frames * 2,
             capacity,
-            block_sums: capacity.div_ceil(cfg.workgroup_size),
+            block_sums: block_sums_len(cfg),
             variants: cfg.max_param_variants.max(1),
         };
         let l = lanes as u64;
@@ -1120,7 +1121,7 @@ impl GpuBatch {
                     off_meta_words: l.off_meta_words,
                 };
                 // The same test `GpuSynth::submit` uses to pick its pipeline.
-                let chan = l.bend || l.gain || l.variant;
+                let chan = l.bend || l.gain || l.variant || l.cut;
                 let flags = LANE_ACTIVE | ((chan as u32) << 1) | ((l.glide as u32) << 2) | if l.steal_k > 0 { LANE_STEALS } else { 0 };
                 lane_u[i] = LaneU {
                     u: make_uniforms(&cfg, &self.shape, &block),
@@ -1189,7 +1190,7 @@ impl GpuBatch {
         let render_x: Vec<Option<u32>> = (0..4u32)
             .map(|v| {
                 grid(&|l| {
-                    let chan = l.bend || l.gain || l.variant;
+                    let chan = l.bend || l.gain || l.variant || l.cut;
                     ((chan as u32 | ((l.glide as u32) << 1)) == v).then_some(l.nwg)
                 })
             })
@@ -1342,6 +1343,7 @@ impl GpuBatch {
             l.out.clear();
             l.out.extend_from_slice(&samples[j * stride..j * stride + n]);
             l.live = s[S_LIVE].min(self.cfg.max_voices);
+            l.effective = effective_of(&self.cfg, s, l.live);
             l.stolen = s[S_STOLEN] as u64;
             if s[S_DROPPED] != 0 {
                 log::error!(
@@ -1526,7 +1528,13 @@ impl Backend for LaneBackend<'_> {
 
     fn stats(&self) -> BlockStats {
         let l = &*self.lane;
-        BlockStats { active_voices: l.live as u64, stolen: l.stolen, dropped: l.dropped, peak: l.peak }
+        BlockStats {
+            active_voices: l.live as u64,
+            effective_voices: l.effective,
+            stolen: l.stolen,
+            dropped: l.dropped,
+            peak: l.peak,
+        }
     }
 
     fn name(&self) -> &'static str {
@@ -1556,7 +1564,7 @@ mod tests {
             partials: cfg.block_frames * 2 * max_render_workgroups(&cfg),
             out: cfg.block_frames * 2,
             capacity: cfg.pool_slots(),
-            block_sums: cfg.pool_slots().div_ceil(cfg.workgroup_size),
+            block_sums: block_sums_len(&cfg),
             variants: cfg.max_param_variants.max(1),
         };
         let src = batch_sources(&cfg, &bank, PoolParts { words_each: 1, count: 1 }, &s).unwrap();
@@ -1588,6 +1596,13 @@ mod tests {
                     [(t, vec![0x90 | ch, key, vel]), (t + 60 + (i % 200), vec![0x80 | ch, key, 0])]
                 })
                 .collect();
+            // [49]
+            for i in (0..400u64).step_by(3) {
+                let on = ev[i as usize * 2].clone();
+                let mut off = ev[i as usize * 2 + 1].clone();
+                off.0 += 90 * (i % 6 / 3);
+                ev.extend([on, off]);
+            }
             ev.extend((0..40u64).map(|i| (i * 60, vec![0xE0, (i * 3 % 128) as u8, (64 + i % 20) as u8])));
             ev.extend((0..12u64).map(|i| (100 + i * 200, vec![0xB1, 74, (20 + i * 9) as u8])));
             ev.push((0, vec![0xB2, 65, 127]));
@@ -1599,11 +1614,13 @@ mod tests {
         };
         let (a_mid, b_mid) = (midi("a.mid", 3), midi("b.mid", 11));
         let base = Config { max_voices: 48, block_frames: 512, limiter: false, ..Config::default() };
-        // [49]
+        // [50]
         let configs = [
             ("every feature off", Config { filter_enabled: false, lfo_enabled: false, mod_env_enabled: false, ..base.clone() }, false),
             ("defaults", base.clone(), false),
             ("note grid", Config { note_grid: true, ..base.clone() }, false),
+            ("instant notes", Config { note_grid: true, instant_notes: true, ..base.clone() }, false),
+            ("coalesced", Config { coalesce: true, ..base.clone() }, false),
             ("split in two submissions", base.clone(), true),
             ("split by voices", Config { submit_voices: 1, workgroup_size: 32, ..base.clone() }, false),
         ];
@@ -1625,7 +1642,7 @@ mod tests {
             let n = cfg.block_samples();
             let (mut x, mut y, mut z) = (vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]);
             let mut other_done = false;
-            let mut finished = false;
+            let (mut finished, mut stood_for_more) = (false, false);
             for block in 0..600 {
                 let more_solo = d_solo.next_block(&mut solo, &mut x).unwrap();
                 d_lane.submit_block(&mut batch.lane(1)).unwrap();
@@ -1649,7 +1666,8 @@ mod tests {
                         x[i], y[i], s.active_voices, l.active_voices, s.stolen, l.stolen
                     );
                 }
-                assert_eq!((s.active_voices, s.stolen), (l.active_voices, l.stolen), "{what}: block {block}");
+                assert_eq!((s.active_voices, s.effective_voices, s.stolen), (l.active_voices, l.effective_voices, l.stolen), "{what}: block {block}");
+                stood_for_more |= l.effective_voices > l.active_voices;
                 assert_eq!(more_solo, more_lane, "{what}: block {block}");
                 if !more_solo {
                     assert!(s.stolen > 0, "{what}: nothing was stolen, so stealing went untested");
@@ -1658,6 +1676,7 @@ mod tests {
                 }
             }
             assert!(finished, "{what}: the fixture did not finish");
+            assert_eq!(stood_for_more, cfg.coalesce, "{what}");
             if split || cfg.submit_voices == 1 {
                 assert!(batch.split_batches() > 0, "{what}: no batch was split, so splitting went untested");
             }

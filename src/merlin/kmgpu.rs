@@ -39,6 +39,7 @@ pub struct DeviceTimes {
     next: std::sync::atomic::AtomicU32,
     pend: std::sync::Mutex<Vec<(usize, u32, u32)>>,
     pub secs: [f64; 8],
+    pub(crate) omitted_intervals: std::sync::atomic::AtomicU64,
     period: f64,
 }
 
@@ -350,6 +351,7 @@ struct Pipes {
     bq_chunk: wgpu::ComputePipeline,
     bq_scan: wgpu::ComputePipeline,
     bq_fix: wgpu::ComputePipeline,
+    bq_trans: wgpu::ComputePipeline,
     mix: wgpu::ComputePipeline,
     carry_move: wgpu::ComputePipeline,
     carry_clear: wgpu::ComputePipeline,
@@ -375,7 +377,7 @@ pub struct GpuProfile {
     pub heads: f64,
     pub window: f64,
     pub direct: f64,
-    /// Waiting for the device so its upload staging is given back.
+    /// Waiting for the device so its upload staging is given back. \[21\]
     pub throttled: f64,
     pub transforms: u64,
     pub chunks: u64,
@@ -395,13 +397,21 @@ struct Window {
     filters: usize,
 }
 
+/// What a bent pass's moving filters need to read their schedule in its `tau` \[22\]
+pub struct WarpFilter {
+    pub w: std::sync::Arc<crate::merlin::keyparse::Warp>,
+    pub groups: Vec<u8>,
+    pub lo: u64,
+    pub hi: u64,
+}
+
 pub struct KmGpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     limits: wgpu::Limits,
     info: wgpu::AdapterInfo,
     has_ts: bool,
-    /// The kernel builder on this device, which renders a key's sustains \[21\]
+    /// The kernel builder on this device, which renders a key's sustains \[23\]
     builder: Option<Builder>,
     /// The queue's point at the last throttle, which the next one waits for.
     mark: Option<wgpu::SubmissionIndex>,
@@ -428,29 +438,48 @@ pub struct KmGpu {
     ditems: Grown,
     ddesc: Grown,
     bus: Grown,
-    /// The song's master, every key added in at its windows' frames, and \[22\]
+    /// The song's master, every key added in at its windows' frames, and \[24\]
     master: Grown,
-    /// While a channel's bent notes render, what the windows add into in place \[23\]
+    /// While a channel's bent notes render, what the windows add into in place \[25\]
     warped: Grown,
     warped_frames: usize,
     witems: Grown,
     song_frames: usize,
-    /// `kmconv.wgsl`'s powers of each filter's state matrix, and the \[24\]
+    /// `kmconv.wgsl`'s powers of each filter's state matrix, and the \[26\]
     qpow: Option<wgpu::Buffer>,
     qchunk: Grown,
     /// The buses the current key has written, and those as a list.
     active: Vec<bool>,
-    /// Which pages of each bus hold anything, `[buses][stride / PAGE]`, the \[25\]
+    /// Which pages of each bus hold anything, `[buses][stride / PAGE]`, the \[27\]
     cells: Vec<bool>,
-    /// Chunks each bus's filter rings for past its last input (`ring_chunks`), \[26\]
+    /// Chunks each bus's filter rings for past its last input (`ring_chunks`), \[28\]
     ring: Vec<u32>,
     ringing: Vec<u32>,
-    /// A window's end's lists: the cells to filter, the cells a start state \[27\]
+    /// A window's end's lists: the cells to filter, the cells a start state \[29\]
     qcells: Grown,
     fcells: Grown,
     franges: Grown,
     xitems: Grown,
     xbuses: Grown,
+    /// Each bus's gain curve (0 none, else one more than its index), as the \[30\]
+    bus_curve: Vec<u32>,
+    xcurve: Grown,
+    /// Each bus's moving filter, `[cutoff cents, resonance cB, reach, filter \[31\]
+    bus_move: Vec<[f32; 4]>,
+    qmove: Grown,
+    qrest: Grown,
+    frows: Grown,
+    foffs: Grown,
+    /// A bent pass's own filter rows and offsets, swapped with `frows` and \[32\]
+    wfrows: Grown,
+    wfoffs: Grown,
+    fsong: Vec<Vec<[f32; 2]>>,
+    fwarped: bool,
+    qtrans: Grown,
+    srate: f32,
+    grows: Grown,
+    goffs: Grown,
+    gtile: u32,
     cmoves: Grown,
     cclears: Grown,
     /// Windows since each bus was last written.
@@ -481,7 +510,7 @@ pub struct KmGpu {
     staged: u64,
 }
 
-/// One entry point's shader: everything before the first `//#section` line -- \[28\]
+/// One entry point's shader: everything before the first `//#section` line -- \[33\]
 fn section(src: &str, name: &str) -> String {
     let head = src.split("//#section").next().unwrap_or("");
     let body = src
@@ -517,8 +546,8 @@ impl KmGpu {
         let lk = layout("kmconv::load", &[true, true, true, false]);
         let lh = layout("kmconv::heads", &[true, true, true, true, true, false]);
         let ld = layout("kmconv::direct", &[true, true, true, true, true, false]);
-        let lq = layout("kmconv::biquad", &[true, true, true, false, false, true, false, true, true, true]);
-        let lx = layout("kmconv::mix", &[true, true, true, false, true]);
+        let lq = layout("kmconv::biquad", &[true, true, true, false, false, true, false, true, true, true, true, true, true, true, false]);
+        let lx = layout("kmconv::mix", &[true, true, true, false, true, true, true, true]);
         let lc = layout("kmconv::carry", &[true, false, true]);
         let lw = layout("kmconv::warp", &[true, true, true, false]);
         let pipe = |name: &str, l: &wgpu::BindGroupLayout| {
@@ -552,6 +581,7 @@ impl KmGpu {
             bq_chunk: pipe("bq_chunk", &lq),
             bq_scan: pipe("bq_scan", &lq),
             bq_fix: pipe("bq_fix", &lq),
+            bq_trans: pipe("bq_trans", &lq),
             mix: pipe("mix", &lx),
             carry_move: pipe("carry_move", &lc),
             carry_clear: pipe("carry_clear", &lc),
@@ -619,6 +649,22 @@ impl KmGpu {
             franges: Grown::new("kmconv::ring_ranges", st),
             xitems: Grown::new("kmconv::mix_pages", st),
             xbuses: Grown::new("kmconv::mix_buses", st),
+            bus_curve: Vec::new(),
+            xcurve: Grown::new("kmconv::bus_curves", st),
+            bus_move: Vec::new(),
+            qmove: Grown::new("kmconv::bus_moves", st),
+            qrest: Grown::new("kmconv::bus_rests", st),
+            frows: Grown::new("kmconv::filter_rows", st),
+            foffs: Grown::new("kmconv::filter_offsets", st),
+            wfrows: Grown::new("kmconv::pass_filter_rows", st),
+            wfoffs: Grown::new("kmconv::pass_filter_offsets", st),
+            fsong: Vec::new(),
+            fwarped: false,
+            qtrans: Grown::new("kmconv::chunk_transitions", st),
+            srate: cfg.sample_rate as f32,
+            grows: Grown::new("kmconv::gain_rows", st),
+            goffs: Grown::new("kmconv::gain_offsets", st),
+            gtile: 32,
             cmoves: Grown::new("kmconv::carry_moves", st),
             cclears: Grown::new("kmconv::carry_clears", st),
             quiet: Vec::new(),
@@ -650,7 +696,7 @@ impl KmGpu {
         })
     }
 
-    /// The transform size for kernels up to `lmax` frames: a power of two at \[29\]
+    /// The transform size for kernels up to `lmax` frames: a power of two at \[34\]
     pub fn size_for(lmax: usize) -> usize {
         (2 * lmax.max(1)).next_power_of_two().max(N1 * 32)
     }
@@ -660,7 +706,7 @@ impl KmGpu {
         ((BUFFER_BYTES / (n as u64 * 8)) as usize).max(2)
     }
 
-    /// Frames a window can hold with `filters` buses inside `bytes`, `carry` \[30\]
+    /// Frames a window can hold with `filters` buses inside `bytes`, `carry` \[35\]
     pub fn window_frames(bytes: u64, filters: usize, carry: usize) -> usize {
         let per = (bytes / (filters.max(1) as u64 * 8)) as usize;
         (per.saturating_sub(carry) / N1 * N1).max(carry.next_multiple_of(N1))
@@ -702,7 +748,7 @@ impl KmGpu {
         Ok(())
     }
 
-    /// The four-step forward (or inverse) transform of `count` signals of `n` \[31\]
+    /// The four-step forward (or inverse) transform of `count` signals of `n` \[36\]
     fn four_step(&self, enc: &mut wgpu::CommandEncoder, data: &wgpu::Buffer, scratch: &wgpu::Buffer, n: usize, count: usize, inverse: bool) {
         let sz = &self.sizes[&n];
         let f2 = &self.f2[&sz.n2];
@@ -744,7 +790,7 @@ impl KmGpu {
         }
     }
 
-    /// Size the buses for `filters` filters with these coefficients (`None` \[32\]
+    /// Size the buses for `filters` filters with these coefficients (`None` \[37\]
     pub fn begin(&mut self, coefs: &[Option<[f32; 4]>], frames: usize, carry: usize) -> Result<()> {
         if carry > frames {
             bail!("a key-major window of {frames} frames is shorter than its {carry}-frame carry");
@@ -809,7 +855,7 @@ impl KmGpu {
         }
     }
 
-    /// More filters than the buses were made for, between two windows: the \[33\]
+    /// More filters than the buses were made for, between two windows: the \[38\]
     pub fn grow(&mut self, coefs: &[Option<[f32; 4]>]) -> Result<()> {
         let win = self.win.as_ref().context("growing the buses before the window began")?;
         let (old, stride, frames, carry) = (win.filters, win.stride, win.frames, win.carry);
@@ -886,12 +932,12 @@ impl KmGpu {
         Ok(())
     }
 
-    /// A new key whose buses are its own filters, `coefs` in the order its \[34\]
+    /// A new key whose buses are its own filters, `coefs` in the order its \[39\]
     pub fn start_key_with(&mut self, coefs: &[Option<[f32; 4]>], frames: usize) -> Result<()> {
         self.start_key_room(coefs, frames, coefs.len())
     }
 
-    /// `start_key_with`, the buses' buffer holding `room` filters however few \[35\]
+    /// `start_key_with`, the buses' buffer holding `room` filters however few \[40\]
     pub fn start_key_room(&mut self, coefs: &[Option<[f32; 4]>], frames: usize, room: usize) -> Result<()> {
         self.start_key()?;
         let win = self.win.as_ref().context("a key before the buses were made")?;
@@ -900,7 +946,7 @@ impl KmGpu {
             bail!("a key-major window of {frames} frames is shorter than its {carry}-frame carry");
         }
         let stride = frames + carry;
-        // [36]
+        // [41]
         let relaid = stride != win.stride;
         let one = [None];
         let coefs = if coefs.is_empty() { &one[..] } else { coefs };
@@ -951,14 +997,14 @@ impl KmGpu {
         Ok(())
     }
 
-    /// Count `bytes` handed to the queue, and once more than `STAGING_BYTES` \[37\]
+    /// Count `bytes` handed to the queue, and once more than `STAGING_BYTES` \[42\]
     fn throttle(&mut self, bytes: u64) -> Result<()> {
         if self.times.as_ref().is_some_and(|g| g.next.load(std::sync::atomic::Ordering::Relaxed) > TIME_MARKS - 512) {
             self.time_flush();
         }
         self.staged += bytes;
         if self.staged > STAGING_BYTES {
-            // [38]
+            // [43]
             let t = std::time::Instant::now();
             let mark = self.queue.submit(std::iter::empty());
             if let Some(prev) = self.mark.replace(mark) {
@@ -976,7 +1022,7 @@ impl KmGpu {
         Ok(PackCfg { stride: win.stride, carry: win.carry, frames: win.frames, direct_below: self.direct_below, segment: self.segment, fade: self.fade })
     }
 
-    /// One key's part of the window: its groups' convolutions onto their \[39\]
+    /// One key's part of the window: its groups' convolutions onto their \[44\]
     pub fn key(&mut self, kernels: &[&[f32]], groups: &[GroupIn], sustains: &[&[f32]], heads: &[Head]) -> Result<()> {
         let c = self.pack_cfg()?;
         let mut pool: Vec<f32> = sustains.iter().flat_map(|s| s.iter().copied()).collect();
@@ -984,6 +1030,11 @@ impl KmGpu {
         self.set_pool(&pool)?;
         let p = Self::pack(&c, &table, groups, heads.to_vec())?;
         self.put(p)
+    }
+
+    /// The PCI vendor and device of the adapter this renders on.
+    pub(crate) fn adapter_ids(&self) -> (u32, u32) {
+        (self.info.vendor, self.info.device)
     }
 
     /// Time the device's work by timestamps, if it was opened with them.
@@ -1002,6 +1053,7 @@ impl KmGpu {
             next: std::sync::atomic::AtomicU32::new(0),
             pend: std::sync::Mutex::new(Vec::new()),
             secs: [0.0; 8],
+            omitted_intervals: std::sync::atomic::AtomicU64::new(0),
             period: self.queue.get_timestamp_period() as f64,
         });
     }
@@ -1010,6 +1062,8 @@ impl KmGpu {
         let g = self.times.as_ref()?;
         let i = g.next.load(std::sync::atomic::Ordering::Relaxed);
         if i >= TIME_MARKS {
+            // A missing start skips time_close's second mark too.
+            g.omitted_intervals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return None;
         }
         g.next.store(i + 1, std::sync::atomic::Ordering::Relaxed);
@@ -1054,7 +1108,7 @@ impl KmGpu {
         g.next.store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Render the next keys' sustains here, on the device, with `bank`'s \[40\]
+    /// Render the next keys' sustains here, on the device, with `bank`'s \[45\]
     pub fn attach_builder(&mut self, cfg: &crate::config::Config, bank: &std::sync::Arc<crate::bank::Bank>) -> Result<()> {
         let phase = crate::phase::PhaseBank::prepare(bank, &cfg.phase)?;
         let shared = crate::gpu::GpuShared::on_device(
@@ -1072,7 +1126,7 @@ impl KmGpu {
         Ok(())
     }
 
-    /// The pool the next windows read, rendered here: job `j`'s sustain at \[41\]
+    /// The pool the next windows read, rendered here: job `j`'s sustain at \[46\]
     pub fn build_pool(
         &mut self,
         tables: &[BuildTable],
@@ -1084,7 +1138,7 @@ impl KmGpu {
             bail!("a pool of {} MiB passes one binding's {} MiB", total >> 18, self.limits.max_storage_buffer_binding_size >> 20);
         }
         let d = self.device.clone();
-        // [42]
+        // [47]
         let want = (total.max(1) * 4) as u64;
         if self.sus.cap < want.max(256).next_multiple_of(256) && self.sus.buf.is_some() {
             self.sus.buf = None;
@@ -1109,7 +1163,7 @@ impl KmGpu {
         Ok(())
     }
 
-    /// The pool the next windows read by offset: the sustains the heads' \[43\]
+    /// The pool the next windows read by offset: the sustains the heads' \[48\]
     pub fn set_pool(&mut self, pool: &[f32]) -> Result<()> {
         if (pool.len() as u64) * 4 > self.limits.max_storage_buffer_binding_size as u64 {
             bail!("a pool of {} MiB passes one binding's {} MiB", pool.len() >> 18, self.limits.max_storage_buffer_binding_size >> 20);
@@ -1120,7 +1174,7 @@ impl KmGpu {
         self.throttle((pool.len() * 4) as u64)
     }
 
-    /// `key`'s host work, on any thread: everything the device is handed, \[44\]
+    /// `key`'s host work, on any thread: everything the device is handed, \[49\]
     pub fn pack(c: &PackCfg, kernels: &[KDesc], groups: &[GroupIn], heads: Vec<Head>) -> Result<Packed> {
         // The buses this writes, which the window's end then filters and mixes.
         let mut active: Vec<u32> = groups.iter().filter(|g| !g.impulses.is_empty() || !g.stopped.is_empty()).map(|g| g.bus).collect();
@@ -1135,7 +1189,7 @@ impl KmGpu {
         if !heads.is_empty() {
             Self::pack_heads(c, heads, &mut p)?;
         }
-        // [45]
+        // [50]
         let imp_bytes: usize = groups.iter().map(|g| (g.impulses.len() + g.stopped.len()) * 16).sum();
         p.bytes = (imp_bytes + head_bytes) as u64;
         Ok(p)
@@ -1201,7 +1255,7 @@ impl KmGpu {
         self.throttle(p.bytes)
     }
 
-    /// The spectra of the kernels `desc` names in the kernel pool (offset and \[46\]
+    /// The spectra of the kernels `desc` names in the kernel pool (offset and \[51\]
     fn load_kernels(&mut self, desc: &[u32], e: usize, n: usize) -> Result<()> {
         let t = std::time::Instant::now();
         let d = self.device.clone();
@@ -1239,10 +1293,10 @@ impl KmGpu {
         let stride = c.stride;
         let hop = n - lmax + 1;
         let cap = Self::signals(n);
-        // [47]
+        // [52]
         let below = c.direct_below;
         let prepped: Vec<Prepped> = groups.par_iter().map(|g| Prepped::new(g, hop, below)).collect();
-        // [48]
+        // [53]
         for s0 in (0..kernels.len()).step_by(cap) {
             let s1 = (s0 + cap).min(kernels.len());
             let mut bases: Vec<usize> = Vec::new();
@@ -1278,7 +1332,7 @@ impl KmGpu {
             out.ops.push(Op::Kernels { n, e: sub.len(), desc });
             Self::pack_chunks(sub, &bases, &pairs, &merged, n, hop, out)?;
         }
-        // [49]
+        // [54]
         for short in [true, false] {
             let lists: Vec<(u32, Vec<Sparse>)> = groups
                 .iter()
@@ -1309,7 +1363,7 @@ impl KmGpu {
         Ok(())
     }
 
-    /// The sparse pairs' impulses added onto their buses in the time domain, \[50\]
+    /// The sparse pairs' impulses added onto their buses in the time domain, \[55\]
     fn pack_direct<T>(kernels: &[KDesc], sparse: &[(u32, &[Sparse])], stride: usize, fade: usize, rec: impl Fn(u32, u32, [f32; 2], u32) -> T) -> Result<(Vec<T>, Vec<u32>, Vec<u32>)> {
         // Only the kernels these impulses use go up, in id order.
         let mut row = vec![u32::MAX; kernels.len()];
@@ -1341,7 +1395,7 @@ impl KmGpu {
                 lmax = lmax.max(len);
                 dimps.push(rec(f as u32, row[e as usize], [gn[0] as f32, gn[1] as f32], stop));
             }
-            // [51]
+            // [56]
             let (mut lo, mut hi) = (0, 0);
             let first = merged[0].0 as usize / PAGE;
             for page in first..=((reach.max(1) as usize - 1) / PAGE) {
@@ -1395,7 +1449,7 @@ impl KmGpu {
         Ok(())
     }
 
-    /// Dense pairs of one subset of the key's entries, `(group, block, entry)` \[52\]
+    /// Dense pairs of one subset of the key's entries, `(group, block, entry)` \[57\]
     #[allow(clippy::too_many_arguments)]
     fn pack_chunks(kernels: &[KDesc], bases: &[usize], pairs: &[(usize, u64, u32)], merged: &[(usize, u32, [f64; 2])], n: usize, hop: usize, out: &mut Packed) -> Result<()> {
         let cap = Self::signals(n);
@@ -1421,7 +1475,7 @@ impl KmGpu {
                 end = j;
             }
             let mut imps: Vec<Imp> = Vec::new();
-            // [53]
+            // [58]
             let mut side = vec![false; end - first];
             while mi < merged.len() && merged[mi].0 < end {
                 let (p, off, gn) = merged[mi];
@@ -1436,7 +1490,7 @@ impl KmGpu {
             }
             let entries: Vec<u32> = pairs[first..end].iter().zip(&side).map(|(p, &s)| p.2 | if s { SIDE } else { 0 }).collect();
             let mdesc: Vec<u32> = blocks.iter().flat_map(|&(_, lo, hi, _)| [lo, hi]).collect();
-            // [54]
+            // [59]
             let mut parity: [Vec<u32>; 2] = [Vec::new(), Vec::new()];
             for (i, &(at, _, _, par)) in blocks.iter().enumerate() {
                 if at + n as u64 > u32::MAX as u64 {
@@ -1514,7 +1568,7 @@ impl KmGpu {
         Ok(())
     }
 
-    /// A key's heads onto their buses: filed by (page, bus), in their order \[55\]
+    /// A key's heads onto their buses: filed by (page, bus), in their order \[60\]
     fn pack_heads(c: &PackCfg, heads: Vec<Head>, out: &mut Packed) -> Result<()> {
         let (stride, frames) = (c.stride, c.frames);
         let (buses, pages) = (heads.iter().map(|h| h.bus as usize + 1).max().unwrap_or(1), frames.div_ceil(PAGE));
@@ -1585,7 +1639,7 @@ impl KmGpu {
         Ok(())
     }
 
-    /// A new key: the buses the last one wrote, and every filter's state, back \[56\]
+    /// A new key: the buses the last one wrote, and every filter's state, back \[61\]
     pub fn start_key(&mut self) -> Result<()> {
         let win = self.win.as_ref().context("a key before the buses were made")?;
         let stride = win.stride as u64;
@@ -1603,7 +1657,7 @@ impl KmGpu {
         Ok(())
     }
 
-    /// The master at `need` frames at least, grown by half again so a song \[57\]
+    /// The master at `need` frames at least, grown by half again so a song \[62\]
     fn master_at_least(&mut self, need: usize) -> Result<()> {
         if need as u64 * 8 > self.limits.max_storage_buffer_binding_size as u64 {
             bail!("a song of {need} frames passes what one storage binding holds for key-major's master");
@@ -1634,20 +1688,122 @@ impl KmGpu {
         Ok(())
     }
 
-    /// The windows from here add into a master of their own, until `warp_end`.
-    pub fn warp_begin(&mut self) {
+    /// The gain curves buses can be multiplied by: each curve's rows, one a \[63\]
+    pub fn set_gain_curves(&mut self, curves: &[Vec<[f32; 2]>], tile: u32) {
+        let d = self.device.clone();
+        let mut rows: Vec<[f32; 2]> = Vec::new();
+        let mut offs: Vec<u32> = Vec::new();
+        for c in curves {
+            offs.extend_from_slice(&[rows.len() as u32, c.len().max(1) as u32]);
+            rows.extend_from_slice(if c.is_empty() { &[[1.0; 2]] } else { c });
+        }
+        rows.push([1.0; 2]);
+        offs.extend_from_slice(&[0, 1]);
+        self.grows.at_least(&d, std::mem::size_of_val(&rows[..]) as u64);
+        self.queue.write_buffer(self.grows.get(), 0, bytemuck::cast_slice(&rows));
+        self.goffs.at_least(&d, std::mem::size_of_val(&offs[..]) as u64);
+        self.queue.write_buffer(self.goffs.get(), 0, bytemuck::cast_slice(&offs));
+        self.gtile = tile.max(1);
+    }
+
+    /// Every filter group's rows, `[cutoff cents, resonance cB]` added, one a \[64\]
+    pub fn set_filter_curves(&mut self, curves: &[Vec<[f32; 2]>], sr: u32) {
+        let mut rows: Vec<[f32; 2]> = Vec::new();
+        let mut offs: Vec<u32> = Vec::new();
+        for c in curves {
+            offs.extend_from_slice(&[rows.len() as u32, c.len().max(1) as u32, 0]);
+            rows.extend_from_slice(if c.is_empty() { &[[0.0; 2]] } else { c });
+        }
+        rows.push([0.0; 2]);
+        offs.extend_from_slice(&[0, 1, 0]);
+        Self::write_filter_rows(&self.device, &self.queue, &mut self.frows, &mut self.foffs, &rows, &offs);
+        self.fsong = curves.to_vec();
+        self.srate = sr as f32;
+    }
+
+    fn write_filter_rows(d: &wgpu::Device, q: &wgpu::Queue, frows: &mut Grown, foffs: &mut Grown, rows: &[[f32; 2]], offs: &[u32]) {
+        frows.at_least(d, std::mem::size_of_val(rows) as u64);
+        q.write_buffer(frows.get(), 0, bytemuck::cast_slice(rows));
+        foffs.at_least(d, std::mem::size_of_val(offs) as u64);
+        q.write_buffer(foffs.get(), 0, bytemuck::cast_slice(offs));
+    }
+
+    /// A bent pass's filter rows: its moving buses run in the pass's `tau`, so \[65\]
+    fn warp_filter_rows(&self, wf: &WarpFilter) -> (Vec<[f32; 2]>, Vec<u32>) {
+        let t = self.gtile.max(1) as u64;
+        let (m0, m1) = ((wf.lo / t).saturating_sub(1), wf.hi.div_ceil(t) + 1);
+        let mut rows: Vec<[f32; 2]> = Vec::new();
+        let mut offs: Vec<u32> = Vec::new();
+        for (g, c) in self.fsong.iter().enumerate() {
+            if c.is_empty() || !wf.groups.contains(&(g as u8 + 1)) {
+                offs.extend_from_slice(&[rows.len() as u32, 1, 0]);
+                rows.push(c.first().copied().unwrap_or([0.0; 2]));
+                continue;
+            }
+            offs.extend_from_slice(&[rows.len() as u32, (m1 - m0) as u32, m0 as u32]);
+            let last = c.len() - 1;
+            // Knot `k` is row `k - 1`, as `mv_knot` reads it.
+            let knot = |k: u64| c[((k.max(1) - 1) as usize).min(last)];
+            for m in m0..m1 {
+                let f = wf.w.frame(((m + 1) * t) as f64).max(0.0);
+                let k = (f / t as f64).floor() as u64;
+                let u = (f / t as f64 - k as f64) as f32;
+                let (a, b) = (knot(k), knot(k + 1));
+                let r = wf.w.rate(f.floor() as u64);
+                rows.push([a[0] + (b[0] - a[0]) * u - (1200.0 * r.log2()) as f32, a[1] + (b[1] - a[1]) * u]);
+            }
+        }
+        rows.push([0.0; 2]);
+        offs.extend_from_slice(&[0, 1, 0]);
+        (rows, offs)
+    }
+
+    /// Each bus's gain curve from here on, in bus order: 0 for none, else one \[66\]
+    pub fn set_bus_curves(&mut self, curves: &[u32], moves: &[[f32; 4]]) {
+        self.bus_curve = curves.to_vec();
+        self.bus_move = moves.to_vec();
+        let most = (crate::merlin::bucket::RING_OUT as usize).div_ceil(BQ_CHUNK) as u32;
+        for (f, m) in moves.iter().enumerate() {
+            if m[3] != 0.0 {
+                if let Some(r) = self.ring.get_mut(f) {
+                    *r = most;
+                }
+            }
+        }
+    }
+
+    /// The windows from here add into a master of their own, until `warp_end`; \[67\]
+    pub fn warp_begin(&mut self, filt: Option<&WarpFilter>) {
+        self.swap_master();
+        if let Some(wf) = filt {
+            let (rows, offs) = self.warp_filter_rows(wf);
+            Self::write_filter_rows(&self.device, &self.queue, &mut self.wfrows, &mut self.wfoffs, &rows, &offs);
+            self.swap_filter_rows();
+        }
+    }
+
+    fn swap_master(&mut self) {
         std::mem::swap(&mut self.master, &mut self.warped);
         std::mem::swap(&mut self.song_frames, &mut self.warped_frames);
     }
 
-    /// Back to the song's master, and what the windows added since `warp_begin` \[58\]
+    fn swap_filter_rows(&mut self) {
+        std::mem::swap(&mut self.frows, &mut self.wfrows);
+        std::mem::swap(&mut self.foffs, &mut self.wfoffs);
+        self.fwarped = !self.fwarped;
+    }
+
+    /// Back to the song's master, and what the windows added since `warp_begin` \[68\]
     pub fn warp_end(&mut self, w: &crate::merlin::keyparse::Warp, lo: u64, hi: u64) -> Result<()> {
-        self.warp_begin();
+        self.swap_master();
+        if self.fwarped {
+            self.swap_filter_rows();
+        }
         let (f0, f1) = (w.frame(lo as f64).floor() as u64, w.frame(hi as f64).ceil() as u64);
         self.master_at_least(f1 as usize)?;
         let runs = w.runs(f0, f1, 256);
         let d = self.device.clone();
-        self.witems.at_least(&d, std::mem::size_of_val(&runs[..]).max(20) as u64);
+        self.witems.at_least(&d, std::mem::size_of_val(&runs[..]).max(36) as u64);
         self.queue.write_buffer(self.witems.get(), 0, bytemuck::cast_slice(&runs));
         self.queue.write_buffer(&self.u_x, 0, bytemuck::cast_slice(&[runs.len() as u32, 0, 0, 0]));
         let bg = crate::gpu::device::bind(&d, &self.p.lw, &[&self.u_x, self.witems.get(), self.warped.get(), self.master.get()]);
@@ -1669,7 +1825,7 @@ impl KmGpu {
         self.throttle((f1 - f0) * 8)
     }
 
-    /// The window's end for the current key, the window starting at frame \[59\]
+    /// The window's end for the current key, the window starting at frame \[69\]
     pub fn end_window_into(&mut self, at: usize) -> Result<()> {
         let t = std::time::Instant::now();
         let win = self.win.as_ref().context("end of a window that never began")?;
@@ -1682,7 +1838,7 @@ impl KmGpu {
         }
         let chunks = frames / BQ_CHUNK;
         let (pages, kept) = (stride.div_ceil(PAGE), carry / PAGE);
-        // [60]
+        // [70]
         let (mut filter, mut ringing): (Vec<[u32; 2]>, Vec<[u32; 2]>) = (Vec::new(), Vec::new());
         let mut ranges: Vec<[u32; 2]> = Vec::with_capacity(list.len());
         let mut sounding = vec![false; list.len() * chunks];
@@ -1716,7 +1872,7 @@ impl KmGpu {
                 items.extend_from_slice(&[(page * PAGE) as u32, lo, buses.len() as u32]);
             }
         }
-        // [61]
+        // [71]
         let (mut moves, mut clears): (Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new());
         for (li, &f) in list.iter().enumerate() {
             let row = &mut self.cells[f as usize * pages..(f as usize + 1) * pages];
@@ -1746,6 +1902,25 @@ impl KmGpu {
         upload(&self.queue, &mut self.franges, bytemuck::cast_slice(&ranges));
         upload(&self.queue, &mut self.xitems, bytemuck::cast_slice(&items));
         upload(&self.queue, &mut self.xbuses, bytemuck::cast_slice(&buses));
+        let mut curve = self.bus_curve.clone();
+        curve.resize(self.active.len().max(1), 0);
+        upload(&self.queue, &mut self.xcurve, bytemuck::cast_slice(&curve));
+        if self.grows.buf.is_none() {
+            self.set_gain_curves(&[], self.gtile);
+        }
+        if self.frows.buf.is_none() {
+            self.set_filter_curves(&[], self.srate as u32);
+        }
+        let n = self.active.len().max(1);
+        let mut qmove = vec![0u32; n];
+        let mut qrest = vec![[0f32; 4]; n];
+        for (f, m) in self.bus_move.iter().enumerate().take(n) {
+            qmove[f] = m[3] as u32;
+            qrest[f] = [m[0], m[1], m[2], self.srate];
+        }
+        upload(&self.queue, &mut self.qmove, bytemuck::cast_slice(&qmove));
+        upload(&self.queue, &mut self.qrest, bytemuck::cast_slice(&qrest));
+        let moving = qmove.iter().any(|&g| g != 0);
         upload(&self.queue, &mut self.cmoves, bytemuck::cast_slice(&moves));
         upload(&self.queue, &mut self.cclears, bytemuck::cast_slice(&clears));
         let count = list.len() as u32;
@@ -1753,7 +1928,7 @@ impl KmGpu {
         self.queue.write_buffer(
             &self.u_e,
             0,
-            bytemuck::cast_slice(&[frames as u32, stride as u32, count, carry as u32, at as u32, n_filter as u32, n_ring as u32, n_mix as u32, n_move as u32, n_clear as u32, 0, 0]),
+            bytemuck::cast_slice(&[frames as u32, stride as u32, count, carry as u32, at as u32, n_filter as u32, n_ring as u32, n_mix as u32, n_move as u32, n_clear as u32, self.gtile, (1.0 / self.gtile as f32).to_bits()]),
         );
         let (coef, on, state) = (
             self.coef.as_ref().context("no coefficients")?,
@@ -1762,12 +1937,17 @@ impl KmGpu {
         );
         let states = (list.len() * chunks * 16) as u64;
         self.qchunk.at_least(&d, states);
+        self.qtrans.at_least(&d, states);
         let qpow = self.qpow.as_ref().context("no filter powers")?;
         let bq = |cells: &wgpu::Buffer| {
-            crate::gpu::device::bind(&d, &self.p.lq, &[&self.u_e, coef, on, state, self.bus.get(), self.alist.get(), self.qchunk.get(), qpow, cells, self.franges.get()])
+            crate::gpu::device::bind(
+                &d,
+                &self.p.lq,
+                &[&self.u_e, coef, on, state, self.bus.get(), self.alist.get(), self.qchunk.get(), qpow, cells, self.franges.get(), self.qmove.get(), self.qrest.get(), self.frows.get(), self.foffs.get(), self.qtrans.get()],
+            )
         };
         let (bq_filter, bq_ring) = (bq(self.qcells.get()), bq(self.fcells.get()));
-        let bx = crate::gpu::device::bind(&d, &self.p.lx, &[&self.u_e, self.bus.get(), self.xbuses.get(), self.master.get(), self.xitems.get()]);
+        let bx = crate::gpu::device::bind(&d, &self.p.lx, &[&self.u_e, self.bus.get(), self.xbuses.get(), self.master.get(), self.xitems.get(), self.xcurve.get(), self.grows.get(), self.goffs.get()]);
         let bm = crate::gpu::device::bind(&d, &self.p.lc, &[&self.u_e, self.bus.get(), self.cmoves.get()]);
         let bc = crate::gpu::device::bind(&d, &self.p.lc, &[&self.u_e, self.bus.get(), self.cclears.get()]);
         let per_cell = |n: usize| {
@@ -1783,6 +1963,13 @@ impl KmGpu {
             p.set_pipeline(&self.p.bq_chunk);
             p.set_bind_group(0, &bq_filter, &[]);
             p.dispatch_workgroups((n_filter as u32).div_ceil(64), 1, 1);
+        }
+        if moving && n_ring > 0 {
+            // A moving filter's chunks as transitions, before the scan steps by them.
+            let mut p = enc.begin_compute_pass(&Default::default());
+            p.set_pipeline(&self.p.bq_trans);
+            p.set_bind_group(0, &bq_ring, &[]);
+            p.dispatch_workgroups((n_ring as u32).div_ceil(64), 1, 1);
         }
         {
             let mut p = enc.begin_compute_pass(&Default::default());
@@ -1821,7 +2008,7 @@ impl KmGpu {
         self.time_close(&mut enc, tm, 7);
         self.queue.submit([enc.finish()]);
         self.prof.window += t.elapsed().as_secs_f64();
-        // [62]
+        // [72]
         for &f in &list {
             let q = &mut self.quiet[f as usize];
             *q += 1;
@@ -1829,11 +2016,11 @@ impl KmGpu {
                 self.active[f as usize] = false;
             }
         }
-        // [63]
+        // [73]
         self.throttle(cells_bytes)
     }
 
-    /// The song's master, its first `frames`, back as interleaved stereo: \[64\]
+    /// The song's master, its first `frames`, back as interleaved stereo: \[74\]
     pub fn read_song(&mut self, frames: usize) -> Result<Vec<f32>> {
         let frames = frames.min(self.song_frames);
         if frames == 0 {
@@ -1879,7 +2066,7 @@ impl Packed {
 mod tests {
     use super::*;
 
-    /// A biquad's state with nothing going in, `frames` on from each of the \[65\]
+    /// A biquad's state with nothing going in, `frames` on from each of the \[75\]
     fn left_after(c: [f32; 4], frames: usize) -> f64 {
         let (a1, a2) = (c[2] as f64, c[3] as f64);
         [(1.0f64, 0.0f64), (0.0, 1.0)]
@@ -1900,7 +2087,7 @@ mod tests {
         [b0, b1, a1, a2]
     }
 
-    /// A filter's ring is long enough and not much more, from a low resonant \[66\]
+    /// A filter's ring is long enough and not much more, from a low resonant \[76\]
     #[test]
     fn a_filters_ring_is_where_its_state_has_gone() {
         for (fc, q_cb) in [(20.0 / 48000.0, 0.0), (89.0 / 48000.0, 0.0), (1000.0 / 48000.0, 96.0), (1000.0 / 48000.0, 0.0), (0.4, 0.0)] {

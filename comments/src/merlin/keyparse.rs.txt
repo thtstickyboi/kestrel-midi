@@ -33,7 +33,8 @@
 //!    pairings, each merging its own notes into stream order with a counting
 //!    sort and pairing them, side by side.
 //!
-//! **Pairing is the driver's, exactly** (`GateTable`): a slot's note-offs
+//! **Pairing is the driver's, exactly** (`GateTable`), unless
+//! `Config::merlin_km_track_pairing` says otherwise (below): a slot's note-offs
 //! release its note-ons in order, counted, and the pedals, CC120, CC121 and
 //! CC123 act on each slot of their channel from that slot's own counts. So a
 //! key's notes and its channels' controllers are all a key's pairing needs,
@@ -41,6 +42,18 @@
 //! driver's too: the same [`TempoClock`] walked in stream order, and the end of
 //! the file releasing everything at the start of the block its last event
 //! falls in.
+//!
+//! **Pairing by track** (`Config::merlin_km_track_pairing`, [`ByTrack`]; what the
+//! renders use): a note-off ends the oldest note *its own track* struck on the
+//! slot, where the driver ends the oldest whichever track did. A file that lays
+//! hundreds of tracks on sixteen channels has one track's short notes over
+//! another's long ones on the same slot, and by slot alone the first short
+//! note's end is the long one's. A note-off whose track has nothing sounding
+//! there ends nothing -- one large file carries tens of millions of
+//! those -- except from a track with note-offs and not one note-on, which can
+//! only mean other tracks' notes and ends the slot's oldest. Pedals and the
+//! channel-wide releases act on the whole channel either way. With one track
+//! on a slot the two rules are the same.
 //!
 //! Identical copies -- one slot, one velocity, one start -- are held as one run
 //! with a count from the note-on, and released from the front of their slot's
@@ -50,127 +63,281 @@
 //!
 //! **Checked** by a digest against the driver and the bucket pass, per key
 //! and exact, on whole files (`examples/keyparse_bench.rs --gate`) and on
-//! made material (`tests/merlin_keyparse.rs`). **Except the sostenuto
-//! pedal,** where the driver's counting lets a slot's note-offs overtake its
-//! note-ons and so loses a note (the development notes, 2026-10-30); this keeps the
-//! queues straight instead, and the two part there.
+//! made material (`tests/merlin_keyparse.rs`).
 //!
 //! **Not yet a renderer's front end.** It stops at paired notes ([`Note`]):
 //! the layers, params and gains the driver builds from them are the next
 //! step. 31-EDO files and `--min-velocity` are refused.
 
-[2] src/merlin/keyparse.rs:67
+[2] src/merlin/keyparse.rs:78
 /// Count buckets to a quarter note: a sixty-fourth note, the finest a window
 /// is cut at.
 
-[3] src/merlin/keyparse.rs:76
+[3] src/merlin/keyparse.rs:87
 /// The read windows a group pass holds for all its tracks together. It runs
 /// beside the render, so it takes a quarter of what one reading of the file
 /// does; the window changes how often the file is read and nothing decoded.
 
-[4] src/merlin/keyparse.rs:100
+[4] src/merlin/keyparse.rs:111
 /// An event's place in the stream: the merge takes ticks in order, ties by
 /// track and then by the controllers before it in the track, which is all a
 /// note's order against controllers needs and costs a stream nothing.
 
-[5] src/merlin/keyparse.rs:186
+[5] src/merlin/keyparse.rs:197
 /// A channel's pitch along the song as a clock: `tau` is how far a note on it
 /// has played, in frames of the note unbent, by each frame of the song. A note a
 /// bend moves under is rendered unbent in `tau` and read back at this clock's
 /// speed, which is a user's way with bends: the whole channel shares one clock,
 /// so its notes share kernels as if nothing bent them.
+///
+/// With `gain`, the pass it reads back also takes the channel's gain along the
+/// song: its notes were rendered at unity channel gain.
 
-[6] src/merlin/keyparse.rs:240
+[6] src/merlin/keyparse.rs:218
+/// A channel's gain along the song, ramped a gate tile at a time as the
+/// per-voice backend ramps it (`cpu.rs`, `gain_ramp`): across tile `k` from
+/// row `k - 1` to row `k`.
+///
+/// **It leads where the per-voice backend lags.** The driver publishes a
+/// channel's state as it stood before any event in a tile, so a *held* voice
+/// hears a change at frame `e` from the next tile boundary and whole a tile
+/// later; but a voice *struck* on `e` takes the new value from its first frame
+/// (`SpawnCmd::row_bias`). One curve serves both only one way: a change is
+/// whole by the start of the tile it falls in. A note struck on a jump then
+/// starts at the jump's value, and a held note hears a change about two tiles
+/// (1.3 ms) earlier than the per-voice backend. Lagging instead cut the first
+/// millisecond off every note struck on a jump: one passage of a large file, where
+/// every channel's CC7 goes from 0 to 100 on a restrike (2026-11-05, -24 dB
+/// peak against baked gains).
+
+[7] src/merlin/keyparse.rs:237
+    /// Row `k` onwards is `[l, r]`: each change, by tile, in order. The first
+    /// is row 0.
+
+[8] src/merlin/keyparse.rs:240
+    /// The frame of every change, in order: what decides which notes it
+    /// moves under. A change on a note's own frame or before it is in the
+    /// gain it was struck with already.
+
+[9] src/merlin/keyparse.rs:251
+    /// From frame `frame` on, the channel's gain is `g`, which differs from
+    /// what it was. Frames arrive in order. A change in the first two tiles
+    /// is row 0's, the gain from the start.
+
+[10] src/merlin/keyparse.rs:258
+        // Whole by the start of the tile it falls in: knot `j` (frame `j *
+        // tile`) is row `j - 1`, so the rows from the tile before.
+
+[11] src/merlin/keyparse.rs:274
+    /// Whether it ever moves. A change folded into row 0 still counts: it
+    /// moves under a note struck before it.
+
+[12] src/merlin/keyparse.rs:280
+    /// Whether `other` is the same gain at every frame, to the bit: two
+    /// channels a file drives alike, whose passes can be one.
+
+[13] src/merlin/keyparse.rs:286
+    /// Whether the gain changes after frame `a`, up to frame `b`: a note
+    /// struck at `a` and heard to `b` is moved by it. The same test as
+    /// `Warp::moves`, so a gain set on a note's own tick, as a file's setup
+    /// is, leaves the note as it was.
+
+[14] src/merlin/keyparse.rs:310
+    /// The gain at frame `f` and what it adds a frame, for the rest of `f`'s
+    /// tile, as `cpu.rs` ramps it: from row `k - 1` to row `k`.
+
+[15] src/merlin/keyparse.rs:327
+        // A tile that ramps ends at its boundary; one that does not, at the
+        // next tile that does.
+
+[16] src/merlin/keyparse.rs:338
+/// A channel's LFOs as `Driver::apply_modulation` lays them over it: one
+/// phase from the start of the render, advanced every gate tile by the rate,
+/// whether or not a depth is up; the depths and the rate read at each tile's
+/// start. The driver reads them once a block, from the state at its end; this
+/// reads them at each tile, which is what the file asks for.
+
+[17] src/merlin/keyparse.rs:347
+    /// The last frame worth a value: past the stream's end by what a tail may
+    /// still ring.
+
+[18] src/merlin/keyparse.rs:350
+    /// Each change of the controls: its frame, vibrato in cents, tremolo
+    /// depth, rate in hertz. The first is at frame 0.
+
+[19] src/merlin/keyparse.rs:366
+    /// Every tile `k` to the end: `(k, vibrato cents, tremolo depth, sin of
+    /// the phase)`, the controls as they stand at the tile's first frame,
+    /// events on that frame included.
+
+[20] src/merlin/keyparse.rs:385
+    /// The tremolo of `lfo` multiplied in: the gain at each knot (frame `j *
+    /// tile`, row `j - 1`) times `1 - trem + trem * sin` at that frame's own
+    /// phase. The LFO is not an event, so it does not lead as a change does.
+    /// Every tile it moves on is a change for `moves`.
+
+[21] src/merlin/keyparse.rs:473
     /// The song's frames `[lo, hi)` as runs of at most `most`, none across a
-    /// change of pitch: `[first frame, whole tau, its fraction, tau a frame,
-    /// frames]`, the two in between as `f32` bits.
+    /// change of pitch or of how the gain moves: `[first frame, whole tau, its
+    /// fraction, tau a frame, frames, gain left, gain right, left a frame,
+    /// right a frame]`, all but the first two and frames as `f32` bits. With
+    /// no gain the gain is one and still, which multiplies to the same bits.
 
-[7] src/merlin/keyparse.rs:273
+[22] src/merlin/keyparse.rs:503
+/// Every note-on that glides (`Config::merlin_km_porta`), by where it is in the
+/// stream: its place, its slot (`channel * 128 + key`) and which of that slot's
+/// note-ons at that place it is, which a place alone does not say, since
+/// note-ons of one track and tick with no controller between them share one.
+/// Each with its glide as `glide_pack` packs it. Notes that do not glide are not
+/// here, and a file no channel of which glides has none.
+///
+/// The driver decides a glide at the note-on from the previous note-on on the
+/// channel, whatever its key (`porta`), so it comes from a walk of the whole
+/// stream: one key's parse never sees the others.
+
+[23] src/merlin/keyparse.rs:518
+/// `Driver`'s `glide_pack`: the key glided from less the note's own in the low
+/// byte, CC5 above it.
+
+[24] src/merlin/keyparse.rs:552
+    /// The scan: only when some channel turns CC65 on or names a CC84 key and
+    /// sets CC5 above zero somewhere (`marks` holds those controllers), and
+    /// then only those channels. One more read of the tracks, side by side;
+    /// their events are merged into the stream's order, ties by track and then
+    /// by order in the track, and walked as `Driver::handle_one` walks them.
+    /// `watch` is told of it as a reread, and a stop ends it.
+
+[25] src/merlin/keyparse.rs:664
+        // In place order already, which is the lookup's but for slot and
+        // occurrence within a place.
+
+[26] src/merlin/keyparse.rs:685
 /// The scan's controllers: those in memory, and, past the budget and where
 /// there is a directory to write to, sorted runs of them on disk.
 
-[8] src/merlin/keyparse.rs:280
+[27] src/merlin/keyparse.rs:692
     /// The tempo changes and CC120s, which always stay here: what placing a
     /// CC120 needs, for the tails it cuts. With `pitch`, what moves a channel's
     /// pitch too.
 
-[9] src/merlin/keyparse.rs:288
+[28] src/merlin/keyparse.rs:712
     /// `evs` taken on. What is held past `budget` goes to a run; if it cannot,
     /// it stays here and costs memory, not the render.
 
-[10] src/merlin/keyparse.rs:355
+[29] src/merlin/keyparse.rs:782
 /// A pass's walk along the file's controllers in stream order, a window at a
 /// time. Those in memory, sorted, are merged with the runs on disk; with no
 /// runs a window is a slice of them.
 
-[11] src/merlin/keyparse.rs:414
+[30] src/merlin/keyparse.rs:841
 /// `Config::merlin_told_events`' default: events a track's worker reads before
 /// it tells the others what it has read.
 
-[12] src/merlin/keyparse.rs:418
+[31] src/merlin/keyparse.rs:845
 /// Who the pre-pass tells how it is getting on, and who can stop it. The
 /// render's progress is one (`MerlinProgress`); a test is another, which is how
 /// a stop in the middle of a track is tested at a known place.
 
-[13] src/merlin/keyparse.rs:424
+[32] src/merlin/keyparse.rs:851
     /// `bytes` more read and `notes` more note-ons counted, from any worker, at
     /// least every `Config::merlin_told_events` events and at each track's end.
     /// An error stops the pass.
 
-[14] src/merlin/keyparse.rs:428
+[33] src/merlin/keyparse.rs:855
     /// Whether the render has been stopped, which the passes after this one
     /// ask.
 
-[15] src/merlin/keyparse.rs:459
+[34] src/merlin/keyparse.rs:858
+    /// An extraction window or a batch of input events on a reread. Neither
+    /// counts towards the pre-pass totals or the fraction of keys rendered.
+
+[35] src/merlin/keyparse.rs:895
     /// Each channel's CC120s, as frames in stream order. A note leaves pairing
     /// at its note-off, with its tail still to play, so what cuts that tail
     /// has to be known before the stream reaches it.
 
-[16] src/merlin/keyparse.rs:463
+[36] src/merlin/keyparse.rs:899
     /// What placing each channel's pitch along the song needs, with
     /// `Config::merlin_km_warp`, and the clock it is walked by.
 
-[17] src/merlin/keyparse.rs:472
+[37] src/merlin/keyparse.rs:908
     /// The tick of the stream's last event that is not a tempo change, the
     /// one the driver finds the stream exhausted after.
 
-[18] src/merlin/keyparse.rs:475
+[38] src/merlin/keyparse.rs:911
     /// A per-key render's progress and stop, which the pre-pass and the passes
     /// after it check and feed.
 
-[19] src/merlin/keyparse.rs:542
+[39] src/merlin/keyparse.rs:918
+    /// Each channel's CC72 changes, `(frame, value)` in order, with
+    /// `Config::merlin_km_release`: what a release tail is spliced at.
+
+[40] src/merlin/keyparse.rs:921
+    /// Each channel's CC73/CC75 changes, `(frame, CC73, CC75)`, with
+    /// `Config::merlin_km_envelope`.
+
+[41] src/merlin/keyparse.rs:990
     /// `scan`, and every note event filed by key in a temporary file in `dir`.
     /// Without room for the file it is `scan`.
 
-[20] src/merlin/keyparse.rs:548
+[42] src/merlin/keyparse.rs:996
     /// `scan_filed`, reporting to `watch` as it reads and stopping, with
     /// `Cancelled`, when it is set.
 
-[21] src/merlin/keyparse.rs:608
+[43] src/merlin/keyparse.rs:1066
         // Counts are folded, then merged pairwise as the folds finish, never
         // collected: a fold is one of rayon's splits, not a worker, and a file
         // of thousands of tracks makes about as many of them, each with a whole
         // song's table (13.8 GB at once on one such file, 2026-10-30). The controllers
         // go to one sink, a batch at a time, and past its budget to disk.
 
-[22] src/merlin/keyparse.rs:615
+[44] src/merlin/keyparse.rs:1073
         // The note-ons so far across the workers, told every so often rather
         // than at each track's end: one track can be most of a file.
 
-[23] src/merlin/keyparse.rs:701
+[45] src/merlin/keyparse.rs:1165
         // A place orders every event, so what comes of this is the stream's
         // order however the tracks' batches arrived.
 
-[24] src/merlin/keyparse.rs:764
+[46] src/merlin/keyparse.rs:1207
+        // Each channel's CC73 and CC75 as they change, `(frame, CC73, CC75)`,
+        // for the attacks and decays they land in.
+
+[47] src/merlin/keyparse.rs:1271
     /// Keys in groups of consecutive keys, each holding at most `budget`
     /// notes unless one key alone holds more. A function of the file and the
     /// budget.
 
-[25] src/merlin/keyparse.rs:789
+[48] src/merlin/keyparse.rs:1296
     /// Each channel's clock (`Warp`), by the channel state's own reading of
     /// what moves its pitch: a bend, and the RPNs that set its range and tuning.
+    ///
+    /// With `Config::merlin_km_lfo`, a channel's vibrato multiplies in, a gate
+    /// tile at a time (`Lfo`).
 
-[26] src/merlin/keyparse.rs:820
+[49] src/merlin/keyparse.rs:1330
+            // The bend's own changes at their frames, and the vibrato's at
+            // each tile's: the ratio is always the two multiplied.
+            // Only where the product moves, so a tile with the vibrato down
+            // adds nothing and a note there is not a moved note.
+
+[50] src/merlin/keyparse.rs:1362
+    /// Each channel's filter offset along the song, `[cutoff cents, resonance
+    /// cB]` from CC74 and CC71 (`Channels::filter_offset`), as a `GainCurve`
+    /// whose two values are those instead of gains: the same rows a gate tile,
+    /// the same lead, the same `moves`. Needs `Config::merlin_km_filter` at
+    /// the scan.
+
+[51] src/merlin/keyparse.rs:1391
+    /// Each channel's LFO controls as they change (`Lfo`), when
+    /// `Config::merlin_km_lfo` kept their controllers; empty otherwise.
+
+[52] src/merlin/keyparse.rs:1434
+    /// Each channel's gain along the song (`GainCurve`), by the channel
+    /// state's own reading of what moves it: CC7, CC10, CC11, CC67, their fine
+    /// halves, and CC121. Needs `Config::merlin_km_gain` at the scan.
+
+[53] src/merlin/keyparse.rs:1472
     /// Window ends, in ticks, for `keys`: each window as many whole buckets as
     /// keep its notes on those keys, and a share for its controllers, at or
     /// under `notes`. A bucket that alone holds more is cut into equal runs of
@@ -178,73 +345,137 @@
     /// runs to the end of the file. Where windows end changes what a pass
     /// holds, never what it pairs.
 
-[27] src/merlin/keyparse.rs:853
+[54] src/merlin/keyparse.rs:1505
 /// Paired notes, as the driver pairs them: `count` identical copies on `slot`
 /// (`channel * 128 + key`) struck at frame `start` with `vel`, all released at
 /// frame `end`, which is never before `start`.
 
-[28] src/merlin/keyparse.rs:872
+[55] src/merlin/keyparse.rs:1524
+    /// CC72 at its release, which its release rate is taken from with
+    /// `Config::merlin_km_release` (the pairing sets it; the parse puts the
+    /// note-on's there without).
+
+[56] src/merlin/keyparse.rs:1530
     /// The frame of the first CC120 on its channel after its release, which
     /// cuts what is left of its tail; `u64::MAX` for none.
 
-[29] src/merlin/keyparse.rs:886
-/// The driver's `GateTable`, for one group's keys, with each slot's sounding
-/// copies held as runs so a release says which notes it ends.
+[57] src/merlin/keyparse.rs:1544
+/// Notes ending on one frame of a slot that [`ByTrack`] looks back over for one
+/// more copy of the same note.
 
-[30] src/merlin/keyparse.rs:902
+[58] src/merlin/keyparse.rs:1551
+/// A run in [`ByTrack`], on two lists: its slot's, in strike order both ways,
+/// and its track's own on that slot, oldest first.
+
+[59] src/merlin/keyparse.rs:1557
+    /// Runs struck before it in the pairing, which says whether a sostenuto
+    /// pedal caught it.
+
+[60] src/merlin/keyparse.rs:1573
+/// The sounding notes by the track that struck them, for
+/// `Config::merlin_km_track_pairing`: which note a note-off ends takes one
+/// lookup however many tracks are sounding on the slot.
+
+[61] src/merlin/keyparse.rs:1584
+    /// A track's runs by key, `at[key] * tracks + track`, for the first slot
+    /// the track strikes on that key; `more` for any other. Nearly every track
+    /// keeps to one channel, so nearly every note is found here.
+
+[62] src/merlin/keyparse.rs:1596
+    /// Each slot's notes ending on the frame it last released on, held until
+    /// it releases on another. Tracks stacked on one another end the same few
+    /// notes each in turn, so a copy is looked for among them and not only in
+    /// the last: `Pairing::out` for this pairing.
+
+[63] src/merlin/keyparse.rs:1636
+    /// `n` copies struck, joined to the track's last run when they are the
+    /// same note. Whether that made a run.
+
+[64] src/merlin/keyparse.rs:1700
+    /// Up to `n` copies of run `i`, the oldest of its track's on `s` -- a
+    /// slot's oldest is its track's -- and whether that was the last of it.
+
+[65] src/merlin/keyparse.rs:1730
+    /// The notes on `s` struck before `seq` are let go under a pedal: how many
+    /// runs that is. The slot's list is in the order they were struck.
+
+[66] src/merlin/keyparse.rs:1742
+    /// Everything `s` holds, what a pedal kept first, then the rest as struck;
+    /// and how many runs were still sounding of their own.
+
+[67] src/merlin/keyparse.rs:1764
+/// The driver's `GateTable`, for one group's keys, with each slot's sounding
+/// copies held as runs so a release says which notes it ends. With `by_track`
+/// the runs are there instead, and `on`, `off`, `pending`, `sost_held`,
+/// `open` and `out` are not used.
+
+[68] src/merlin/keyparse.rs:1782
     /// Each slot's last release, held until the next one differs, so copies
     /// released together leave as one note.
 
-[31] src/merlin/keyparse.rs:962
+[69] src/merlin/keyparse.rs:1794
+    /// The file's gliding note-ons, and each slot's note-ons so far at the
+    /// place it last had one, which says which of them a note-on is.
+
+[70] src/merlin/keyparse.rs:1842
+        // Copies folded into one event are note-ons in a row, each of which
+        // may glide differently (the first from another key, the rest from
+        // this one): runs of copies that glide alike.
+
+[71] src/merlin/keyparse.rs:1882
     /// `GateTable::publish_off`: the next `n` sounding copies of `s` end at
     /// `frame`.
 
-[32] src/merlin/keyparse.rs:979
-            // Copies of one run released one note-off at a time on one frame
-            // are one note with their count.
+[72] src/merlin/keyparse.rs:1924
+        // Copies of one run released one note-off at a time on one frame
+        // are one note with their count.
 
-[33] src/merlin/keyparse.rs:1019
+[73] src/merlin/keyparse.rs:1984
     /// `n` of `note_off` at once. Identical note-offs reach here folded, and
     /// with no pedal down they are one release of however many are sounding;
     /// a pedal has to be asked once for each.
 
-[34] src/merlin/keyparse.rs:1154
+[74] src/merlin/keyparse.rs:2065
+                // The notes a pedal holds: all of them, or the ones struck
+                // before sostenuto went down. The rest end here.
+
+[75] src/merlin/keyparse.rs:2159
         // Swept on the densest files, 2026-11-01: a merge's memory fits the
         // CPU's caches here, and four times shorter its windows cost more than
         // their merges save.
 
-[35] src/merlin/keyparse.rs:1172
+[76] src/merlin/keyparse.rs:2177
     /// The tracks read into their buffers, then each pairing's window merged
     /// and paired.
 
-[36] src/merlin/keyparse.rs:1176
+[77] src/merlin/keyparse.rs:2181
     /// Within those, summed over the pairings: keys read from the store, the
     /// merge, the pairing, and notes built into the sinks. Then the time
     /// `after` held the pass, a streamed key waiting for the render.
 
-[37] src/merlin/keyparse.rs:1184
+[78] src/merlin/keyparse.rs:2189
     /// What the group's notes asked of the channel state that records do
     /// not build yet: `keyrec::unsupported` bits.
 
-[38] src/merlin/keyparse.rs:1187
+[79] src/merlin/keyparse.rs:2192
     /// The frame everything still held is released at, the start of the
     /// block of the stream's last event that is not a tempo change; `None`
     /// for a file with no such event.
 
-[39] src/merlin/keyparse.rs:1201
+[80] src/merlin/keyparse.rs:2206
     /// Identical note events read back to back in one track on one tick,
     /// which the merge keeps together: within a tick it takes a track's
     /// events as one block.
 
-[40] src/merlin/keyparse.rs:1207
+[81] src/merlin/keyparse.rs:2212
 /// One track's stream of one key in a group pass, holding the event it read
 /// past the window's end.
 
-[41] src/merlin/keyparse.rs:1236
+[82] src/merlin/keyparse.rs:2241
 /// One track's reader in a group pass, holding the event it read past the
 /// window's end.
 
-[42] src/merlin/keyparse.rs:1245
+[83] src/merlin/keyparse.rs:2250
 /// A run of neighbouring tracks, read by one worker into one buffer per
 /// pairing. A buffer holds its tracks' notes in track order and, within a
 /// track, in the track's order, which is what the stable merge by tick needs;
@@ -254,24 +485,30 @@
 /// sets of them, so one window is read into one set while the last one, in the
 /// other, is paired.
 
-[43] src/merlin/keyparse.rs:1262
+[84] src/merlin/keyparse.rs:2267
     /// Its tracks' events of the window ending at tick `end`, the group's
     /// notes into `buf`, the buffer of the pairing `sub_of` names for their
     /// key (`NONE` for a key not in the group). `bytes` are the keys' streams
     /// from a store, and `shared` says which pairings hold several keys: their
     /// streams are put back in the track's order, which orders the notes
-    /// against the track's controllers.
+    /// against the track's controllers. False if `watch` stopped it on the way:
+    /// the window is then cut short, and no window after it can be read.
 
-[44] src/merlin/keyparse.rs:1288
+[85] src/merlin/keyparse.rs:2294
+        // With no key store, one extraction window may reread the whole
+        // file. Include skipped runs even if this group has almost no notes,
+        // and hear a stop here, as the window's end may be the file's.
+
+[86] src/merlin/keyparse.rs:2301
                 // The notes of other keys first, a run at a time: nothing
                 // below reads them but to count them.
 
-[45] src/merlin/keyparse.rs:1320
+[87] src/merlin/keyparse.rs:2345
                 // The same note event again in this track, with nothing
                 // between that its pairing reads -- another pairing's notes
                 // are another slot's -- so one more copy of the last.
 
-[46] src/merlin/keyparse.rs:1335
+[88] src/merlin/keyparse.rs:2361
 /// The workers' buffers for pairing `sub` merged into `out` in stream order:
 /// by tick, ties in track order and then in each track's own order, which is
 /// the order of the buffers laid end to end. A counting sort over the window's
@@ -280,11 +517,11 @@
 /// where a comparison sort of every window was most of a pass. `window` is its
 /// `[start, end)` in ticks, which spares reading every event for its bounds.
 
-[47] src/merlin/keyparse.rs:1350
+[89] src/merlin/keyparse.rs:2376
     // The window says where its ticks are, unless it runs to the end of the
     // file or is mostly silence: then the events do.
 
-[48] src/merlin/keyparse.rs:1384
+[90] src/merlin/keyparse.rs:2410
 /// One pass over the file for `keys`: their notes paired and handed to `sink`
 /// a window at a time, a pairing at a time. A key's own notes arrive in the
 /// order they are released, but for copies of one run released on one frame,
@@ -292,31 +529,31 @@
 /// `Config::block_frames` is the driver's block, which places the end of the
 /// file's release.
 
-[49] src/merlin/keyparse.rs:1401
+[91] src/merlin/keyparse.rs:2427
 /// What [`extract_par`] calls after each window but the last, with the sinks
 /// and a frame every note starting before which has reached them. False stops
 /// the pass.
 
-[50] src/merlin/keyparse.rs:1406
+[92] src/merlin/keyparse.rs:2432
 /// [`extract`] with a sink per pairing, each fed on a worker as its pairing
 /// releases notes, the pairings side by side: `make` makes one for a
 /// pairing's keys, and `note` hands it a note. Each key is one pairing's, and
 /// its notes reach that pairing's sink in the order [`extract`] hands them
 /// over. Returns each pairing's keys and its sink.
 
-[51] src/merlin/keyparse.rs:1437
+[93] src/merlin/keyparse.rs:2463
     // The keys over as many pairings as there are workers, each key to the
     // one with the fewest notes so far, largest key first: slots pair on
     // their own, so a key's notes are released in the same order whichever
     // pairing holds it.
 
-[52] src/merlin/keyparse.rs:1455
+[94] src/merlin/keyparse.rs:2481
     // Runs of neighbouring tracks, about the same bytes each, one a worker
     // and a few more so a long track does not hold the rest back. The tracks
     // are opened side by side: a file of thousands of tracks spent most of a
     // second here opening them one at a time.
 
-[53] src/merlin/keyparse.rs:1512
+[95] src/merlin/keyparse.rs:2544
     // A window goes through four stages, each on a thread of its own with a
     // short queue before it, so each is at work on a different window and none
     // waits for the slowest of the others on every window: read, merged, paired,
@@ -328,7 +565,11 @@
     //
     // Each stage's buffers come back for its next window.
 
-[54] src/merlin/keyparse.rs:1573
+[96] src/merlin/keyparse.rs:2569
+        // The seconds it took, or nothing if it was stopped inside a window,
+        // which then goes no further.
+
+[97] src/merlin/keyparse.rs:2615
                 // Where a later note can start, and where a note not handed
                 // over did. A release held back would wait for its slot's next,
                 // which may never come, and hold every window it reaches until
@@ -336,19 +577,19 @@
                 // on its own frame, and a copy that comes after this is one more
                 // record of the same note.
 
-[55] src/merlin/keyparse.rs:1642
+[98] src/merlin/keyparse.rs:2688
     // The driver releases everything at the start of the block in which the
     // stream ran out: the block of its last event that is not a tempo change.
 
-[56] src/merlin/keyparse.rs:1680
+[99] src/merlin/keyparse.rs:2726
 /// `frame_of`, remembering the last tick: nearly every event of black MIDI is
 /// on the tick of the one before it.
 
-[57] src/merlin/keyparse.rs:1691
+[100] src/merlin/keyparse.rs:2737
 /// One window through one pairing: its notes and the window's controllers,
 /// merged by their places in the stream.
 
-[58] src/merlin/keyparse.rs:1750
+[101] src/merlin/keyparse.rs:2796
     /// The merge is a stable sort by tick over the buffers laid end to end,
     /// however it gets there: on the window's own bounds, on the events' when
     /// the window runs to the end of the file or is wider than its events
@@ -359,6 +600,6 @@
     /// gap and turn only at a change of pitch, and it says when a note is
     /// moved under.
 
-[59] src/merlin/keyparse.rs:1818
+[102] src/merlin/keyparse.rs:2864
     /// Runs on disk and what stayed in memory merge into the stream's order,
     /// a window at a time, however the budget cut them.

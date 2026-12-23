@@ -210,21 +210,21 @@ pub fn store_bytes(midi_bytes: u64) -> u64 {
 /// Where the key store can go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Site {
-    /// The temporary folder has the room, or cannot say.
+    /// The temporary folder: the output's has not the room, and this has it \[7\]
     Temp,
-    /// Not the temporary folder, but the output's does.
+    /// The output's folder, which has the room.
     Output,
-    /// Neither: the file is read a group of keys at a time instead, which is \[7\]
+    /// Neither: the file is read a group of keys at a time instead, which is \[8\]
     Neither,
 }
 
-/// Where a store needing `need` bytes, with `floor` left free, goes, given the \[8\]
+/// Where a store needing `need` bytes, with `floor` left free, goes, given the \[9\]
 pub fn site(need: u64, floor: u64, temp_free: Option<u64>, out_free: Option<u64>) -> Site {
     let need = need.saturating_add(floor);
-    if temp_free.is_none_or(|free| free >= need) {
-        Site::Temp
-    } else if out_free.is_some_and(|free| free >= need) {
+    if out_free.is_some_and(|free| free >= need) {
         Site::Output
+    } else if temp_free.is_none_or(|free| free >= need) {
+        Site::Temp
     } else {
         Site::Neither
     }
@@ -235,17 +235,17 @@ pub fn output_folder(out: &Path) -> &Path {
     out.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
-/// Where a render's temporary files go: the temporary folder, or, without \[9\]
+/// Where a render's temporary files go: the output's own folder, or, without \[10\]
 pub fn filing_dir(midi: &Path, out: &Path, floor: u64) -> PathBuf {
     let temp = std::env::temp_dir();
     let need = std::fs::metadata(midi).map_or(0, |m| store_bytes(m.len()));
     let folder = output_folder(out);
     match site(need, floor, fs4::available_space(&temp).ok(), fs4::available_space(folder).ok()) {
-        Site::Output => {
-            log::info!("merlin's key store needs about {:.1} GB, more than {} has free, so it goes in {}", need.saturating_add(floor) as f64 / 1e9, temp.display(), folder.display());
-            folder.to_path_buf()
+        Site::Output => folder.to_path_buf(),
+        Site::Temp | Site::Neither => {
+            log::info!("merlin's key store needs about {:.1} GB, more than {} has free, so it goes in {}", need.saturating_add(floor) as f64 / 1e9, folder.display(), temp.display());
+            temp
         }
-        Site::Temp | Site::Neither => temp,
     }
 }
 
@@ -258,7 +258,7 @@ struct KeyBuf {
     st: State,
     /// The last event, which the next may fold into.
     pend: Option<Ev>,
-    /// Events written. Counted here because a counter every worker shares, \[10\]
+    /// Events written. Counted here because a counter every worker shares, \[11\]
     events: u64,
 }
 
@@ -313,7 +313,7 @@ struct Filer {
     touched: Vec<u8>,
 }
 
-/// The file being written, and a set of buffers for each worker. A set is \[11\]
+/// The file being written, and a set of buffers for each worker. A set is \[12\]
 pub struct Filing {
     sh: Shared,
     filers: Vec<Mutex<Filer>>,
@@ -450,7 +450,7 @@ impl Cursor {
     }
 }
 
-/// Some keys' streams in memory: their tracks in order, each with a cursor per \[12\]
+/// Some keys' streams in memory: their tracks in order, each with a cursor per \[13\]
 pub struct Loaded {
     pub bytes: Vec<u8>,
     pub tracks: Vec<(u32, Vec<Cursor>)>,
@@ -522,7 +522,7 @@ mod tests {
         assert_eq!(p, out.len());
     }
 
-    /// Past several chunks on every key, tracks written side by side, and each \[13\]
+    /// Past several chunks on every key, tracks written side by side, and each \[14\]
     fn file_a_chunk(filing: &Filing) {
         let mut t = filing.track(0);
         for i in 0..CHUNK_BYTES as u64 {
@@ -535,12 +535,12 @@ mod tests {
     fn the_store_goes_where_there_is_room_for_it() {
         const GB: u64 = 1_000_000_000;
         // 100 GB and an 8 GB floor: 108 GB wanted.
-        assert_eq!(site(100 * GB, 8 * GB, Some(108 * GB), Some(0)), Site::Temp, "exactly enough");
-        assert_eq!(site(100 * GB, 8 * GB, Some(108 * GB - 1), Some(500 * GB)), Site::Output);
+        assert_eq!(site(100 * GB, 8 * GB, Some(500 * GB), Some(108 * GB)), Site::Output, "exactly enough, and first however much the temporary folder has");
+        assert_eq!(site(100 * GB, 8 * GB, Some(108 * GB), Some(108 * GB - 1)), Site::Temp);
         assert_eq!(site(100 * GB, 8 * GB, Some(10 * GB), Some(107 * GB)), Site::Neither);
         assert_eq!(site(100 * GB, 8 * GB, Some(10 * GB), None), Site::Neither, "an output folder that cannot say has no room to promise");
         assert_eq!(site(100 * GB, 8 * GB, None, Some(0)), Site::Temp, "a temporary folder that cannot say is taken at its word");
-        assert_eq!(site(0, 0, Some(0), Some(0)), Site::Temp);
+        assert_eq!(site(0, 0, Some(0), Some(0)), Site::Output);
         assert_eq!(output_folder(Path::new("song.wav")), Path::new("."));
         assert_eq!(output_folder(Path::new("out/song.wav")), Path::new("out"));
     }
@@ -552,7 +552,7 @@ mod tests {
         assert!(filing.finish().is_none(), "a store below its floor went on");
     }
 
-    /// A real refusal from the operating system, which is how a full disk \[14\]
+    /// A real refusal from the operating system, which is how a full disk \[15\]
     #[test]
     fn a_store_that_cannot_be_written_is_dropped() {
         let dir = std::env::temp_dir();

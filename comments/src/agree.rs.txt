@@ -1,0 +1,67 @@
+# Comments extracted from src/agree.rs
+#
+# Numbers are positions in the shipped file, counted from the top.
+# They are regenerated for every release and are NOT stable across
+# versions -- these files ship beside the code they belong to, so
+# they always match it. The development tree keeps every comment
+# inline; its history is the place to compare versions.
+
+[1] src/agree.rs:5
+//! Which channels have been doing the same thing to their voices, and since when:
+//! what the coalescing look-ahead needs to let note-ons of two channels share a
+//! voice (`coalesce`, "Across channels").
+//!
+//! A channel acts on a sounding voice through its pitch, its gains, its sound
+//! controllers and CC120, and through nothing else; which note-off ends a note is
+//! the pairing's business, and what a note is struck with is the driver's to
+//! compare. So a voice cannot tell two channels apart for as long as those four
+//! are equal on both.
+//!
+//! **The controllers are read twice, then**, here and in `Driver::handle_one`, and
+//! must not drift. `tests::it_hears_what_the_driver_hears` runs both over random
+//! controllers and compares what every pair of channels publishes.
+
+[2] src/agree.rs:30
+    /// Volume, expression and pan, each with its fine half after it, and the soft
+    /// pedal.
+
+[3] src/agree.rs:108
+        // An LFO's phase is its channel's own, and CC72 lengthens a release past
+        // the tail the look-ahead waits out: such a channel is like no other.
+
+[4] src/agree.rs:131
+/// Every channel's controllers, and for each two channels the tick from the end of
+/// which they have agreed.
+
+[5] src/agree.rs:138
+    /// Channels compared: a file's first few multiples of 16, grown as the driver
+    /// grows its tables (`Driver::cover`).
+
+[6] src/agree.rs:160
+    /// Start again from these controllers, with `live` channels covered. Two
+    /// channels that agree now count as having always agreed: no note-on still to
+    /// be read was struck before now.
+
+[7] src/agree.rs:221
+    /// `tick` is over: compare what it left. Channels that moved together never
+    /// parted, whichever moved first.
+
+[8] src/agree.rs:249
+        // A cut is an event and not a state: one had it and the other did not, and
+        // from the next tick on they may be alike again.
+
+[9] src/agree.rs:266
+    /// The channel to file a note-on of `ch` struck on `tick` under: `first` if the
+    /// two have agreed since then, and otherwise the lowest that has, which may be
+    /// `ch` itself. Two note-ons filed alike agree with each other, since they
+    /// both agree with that channel.
+
+[10] src/agree.rs:333
+    /// The controllers here against the driver's own: random ones on four channels,
+    /// and after each, two channels are alike here only if the driver publishes the
+    /// same bend, gains and sound controllers for both, and always if it does, unless
+    /// both are silent: at volume 0 the pan is still compared here.
+
+[11] src/agree.rs:355
+                    // Never the coarse half's value again, which is the gain the
+                    // coarse half has alone: 129 * v / (129 * 127).

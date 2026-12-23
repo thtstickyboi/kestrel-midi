@@ -121,7 +121,7 @@ fn same_but_note(a: &SpawnCmd, b: &SpawnCmd) -> bool {
     let strip = |c: &SpawnCmd| {
         let mut c = *c;
         c.note_id_lo = 0;
-        c.note_id_hi &= !NOTE_HI_MASK;
+        c.note_id_hi &= crate::voice::GLIDE_HI_MASK;
         c.ordinal = 0;
         c
     };
