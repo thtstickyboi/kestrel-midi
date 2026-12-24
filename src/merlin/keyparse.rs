@@ -135,11 +135,31 @@ pub struct Warp {
     /// Each stretch of one pitch: its first frame, `tau` there, `tau` a frame.
     at: Vec<(u64, f64, f64)>,
     gain: Option<Arc<GainCurve>>,
+    /// `runs` of the last frames asked for: every key of the channel asks for the same ones.
+    kept: std::sync::OnceLock<Arc<KeptRuns>>,
+}
+
+/// A clock's `runs`, kept while the clock lives.
+#[derive(Debug)]
+struct KeptRuns {
+    /// `runs`' own `lo`, `hi` and `most`.
+    of: (u64, u64, u64),
+    runs: Vec<[u32; 9]>,
+}
+
+/// Bytes of kept runs in every render under way, and the most: past it, a clock lists them again for each key.
+static KEPT_RUNS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const KEPT_RUNS_MOST: usize = 256 << 20;
+
+impl Drop for KeptRuns {
+    fn drop(&mut self) {
+        KEPT_RUNS.fetch_sub(std::mem::size_of_val(&self.runs[..]), std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl Default for Warp {
     fn default() -> Self {
-        Self { at: vec![(0, 0.0, 1.0)], gain: None }
+        Self { at: vec![(0, 0.0, 1.0)], gain: None, kept: Default::default() }
     }
 }
 
@@ -311,11 +331,12 @@ impl GainCurve {
 impl Warp {
     /// This clock, reading back a pass at unity channel gain under `gain`.
     pub fn with_gain(&self, gain: Arc<GainCurve>) -> Self {
-        Self { at: self.at.clone(), gain: Some(gain) }
+        Self { at: self.at.clone(), gain: Some(gain), kept: Default::default() }
     }
 
     /// From `frame` on the pitch is `ratio`. Frames arrive in order.
     fn change(&mut self, frame: u64, ratio: f64) {
+        self.kept.take();
         let &(f0, t0, r0) = self.at.last().expect("a first stretch");
         if frame == f0 {
             self.at.last_mut().expect("a first stretch").2 = ratio;
@@ -358,6 +379,25 @@ impl Warp {
     /// Whether the pitch changes after frame `a`, up to frame `b`.
     pub fn moves(&self, a: u64, b: u64) -> bool {
         self.stretch(a) != self.stretch(b)
+    }
+
+    /// `runs`, made once for all the keys of a channel (`KEPT_RUNS_MOST` in all): a channel that bends all
+    /// the time has tens of thousands, and making them again for each key took longer than the rest of the render.
+    pub fn runs_kept(&self, lo: u64, hi: u64, most: u64) -> std::borrow::Cow<'_, [[u32; 9]]> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let of = (lo, hi, most);
+        if let Some(k) = self.kept.get() {
+            return if k.of == of { k.runs[..].into() } else { self.runs(lo, hi, most).into() };
+        }
+        let runs = self.runs(lo, hi, most);
+        let bytes = std::mem::size_of_val(&runs[..]);
+        if KEPT_RUNS.fetch_add(bytes, Relaxed) + bytes > KEPT_RUNS_MOST {
+            KEPT_RUNS.fetch_sub(bytes, Relaxed);
+            return runs.into();
+        }
+        // Another thread may have kept other frames meanwhile: asked again, those are not taken for these.
+        let _ = self.kept.set(Arc::new(KeptRuns { of, runs }));
+        self.runs_kept(lo, hi, most)
     }
 
     /// The song's frames `[lo, hi)` as runs of at most `most`, none across a \[21\]
@@ -2542,6 +2582,13 @@ mod tests {
             f += r[4] as u64;
         }
         assert_eq!(f, 1100);
+        // Kept for the next key: the same runs, for other frames too, and made again after a change.
+        assert_eq!(*w.runs_kept(50, 1100, 64), runs[..]);
+        assert!(matches!(w.runs_kept(50, 1100, 64), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(*w.runs_kept(0, 700, 64), w.runs(0, 700, 64)[..]);
+        w.change(1050, 3.0);
+        assert_eq!(*w.runs_kept(50, 1100, 64), w.runs(50, 1100, 64)[..]);
+        assert_ne!(*w.runs_kept(50, 1100, 64), runs[..]);
     }
 
     #[test]
