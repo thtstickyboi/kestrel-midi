@@ -1801,7 +1801,7 @@ impl KmGpu {
         }
         let (f0, f1) = (w.frame(lo as f64).floor() as u64, w.frame(hi as f64).ceil() as u64);
         self.master_at_least(f1 as usize)?;
-        let runs = w.runs(f0, f1, 256);
+        let runs = w.runs_kept(f0, f1, 256);
         let d = self.device.clone();
         self.witems.at_least(&d, std::mem::size_of_val(&runs[..]).max(36) as u64);
         self.queue.write_buffer(self.witems.get(), 0, bytemuck::cast_slice(&runs));
