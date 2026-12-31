@@ -643,6 +643,8 @@ fn build_pool(
         .filter_map(|&i| shdrs.get(i as usize))
         .map(|s| (s.end - s.start) as u64 + POOL_GUARD as u64)
         .sum();
+    // Frames the pool is given room for: what the samples come to at the pool's rate.
+    let mut pool_frames = raw_frames;
 
     if pool_rate != 0 {
         loop {
@@ -664,6 +666,8 @@ fn build_pool(
                         cfg.sample_pool_budget as f64 / 1048576.0
                     );
                 }
+                // `est` rounds every sample down; the conversion rounds to the nearest.
+                pool_frames = est + used.len() as u64;
                 break;
             }
             log::warn!(
@@ -686,7 +690,7 @@ fn build_pool(
         );
     }
 
-    let mut pool: Vec<i16> = Vec::with_capacity(raw_frames as usize + 64);
+    let mut pool: Vec<i16> = Vec::with_capacity(pool_frames.min(crate::bank::POOL_FRAMES_MAX) as usize + 64);
     let mut samples: Vec<SampleInfo> = Vec::new();
     // Dense index for the sparse set of used sample ids.
     let mut remap = vec![u32::MAX; shdrs.len()];
@@ -757,4 +761,25 @@ fn build_pool(
     }
 
     Ok((pool, samples, pool_rate))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The pool is reserved at the size it ends up at: outgrown by one frame, it doubles.
+    #[test]
+    fn the_pool_is_reserved_at_its_own_rate() {
+        let path = std::env::temp_dir().join(format!("kestrel-pool-room-{}.sf2", std::process::id()));
+        // (88 samples, each rounded on its own)
+        crate::testkit::big_sf2(&path, 44_100, 2).unwrap();
+        let pools = [(48_000, true), (32_000, true), (44_100, true), (48_000, false)].map(|(sample_rate, resample_pool)| {
+            let bank = load(&path, &Config { sample_rate, resample_pool, ..Config::default() }).unwrap();
+            (sample_rate, bank.pool.len(), bank.pool.capacity())
+        });
+        std::fs::remove_file(&path).unwrap();
+        for (rate, len, room) in pools {
+            assert!(room < len + 1024, "{len} frames at {rate} Hz, room for {room}");
+        }
+    }
 }
